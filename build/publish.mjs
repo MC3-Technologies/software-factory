@@ -4,6 +4,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { api, commit } from './github.mjs'
+import { conventional } from './issue.mjs'
 import { previousNote } from './links.mjs'
 import { applyPatch, problems } from './patch.mjs'
 
@@ -16,7 +17,8 @@ const broken = problems(files)
 if (broken.length) throw new Error(broken.join('\n'))
 
 const issue = read('issue.json')
-const message = `${issue.title} (#${issue.number})${ROUND === '1' ? '' : `, round ${ROUND}`}`
+const title = conventional(issue.title, issue.labels.map((l) => l.name))
+const message = `${title} (#${issue.number})${ROUND === '1' ? '' : `, round ${ROUND}`}`
 const sha = commit({ repo: REPO, dir, files, message, parents: [HEAD] })
 
 // Not forced: if someone pushed to the branch meanwhile, this fails instead of losing their work.
@@ -29,7 +31,7 @@ if (ROUND === '1') {
   const branches = api('GET', `repos/${REPO}/git/matching-refs/heads/${BASE_BRANCH}`)
   const base = branches.some((b) => b.ref === `refs/heads/${BASE_BRANCH}`) ? BASE_BRANCH : api('GET', `repos/${REPO}`).default_branch
   const pr = api('POST', `repos/${REPO}/pulls`, {
-    title: issue.title,
+    title,
     head: BRANCH,
     base,
     body: `${previousNote(read('previous/pr.json'))}Closes #${issue.number}\n\nThe factory is still checking this. It leaves draft when it's ready for review.`,

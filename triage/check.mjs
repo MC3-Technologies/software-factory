@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { conventional } from '../build/issue.mjs'
 
 const SECTIONS = ['Background', 'Goals', 'Non-Goals', 'Design Decisions', 'Spec', 'Shipping to main', 'Acceptance Criteria']
 const CHECKS = ['clear', 'located', 'small', 'checkable']
@@ -110,9 +111,10 @@ function main(dir) {
       : []
   const outcome = d.decision !== 'create' ? 'skip' : broken.length ? 'rejected' : 'create'
 
+  for (const i of d.issues) i.title = conventional(i.title.trim(), [i.type])
   const out = join(dir, 'out')
   mkdirSync(out, { recursive: true })
-  const issues = d.issues.map((i) => ({ repo: i.repo, title: i.title.trim(), labels: [i.type, `diff. ${i.level}`] }))
+  const issues = d.issues.map((i) => ({ repo: i.repo, title: i.title, labels: [i.type, `diff. ${i.level}`] }))
   const level = Math.max(d.level, ...d.issues.map((i) => i.level))
   const repos = [...new Set(issues.map((i) => i.repo))].join(',')
   writeFileSync(join(out, 'result.json'), JSON.stringify({ outcome, repos, level, issues, broken, decision: d }, null, 2))

@@ -135,9 +135,9 @@ Then give the dev this list. Leave out what's done (`gh secret list -R <repo>` s
    ```
    The token is a fine-grained personal access token for this repo only, with Actions read and write. It must belong to a person, because triage refuses runs started by a bot. It expires, so someone has to own renewing it. Only staff should be able to trigger it: whoever can send a ticket can get an issue created.
 
-   Send a test ticket with quotes and line breaks in the description, and compare it with the **Ticket** block in the run's summary. Take out `dry_run` to go live.
+   Send a test ticket with quotes and line breaks in the description, and compare it with the **Ticket** block in the run's summary. Take out `dry_run` to go live: from then on, a ticket in scope goes all the way to a PR.
 
-Triage doesn't start builds at first: `build_level` in `factory-triage.yml` is 0, so a developer adds the `factory` label. In a chain, that's only the first issue: the rest start by themselves, so every repo a chain can reach needs builds installed. Once most of the PRs merge with few changes, set it to 1, and later to 2. Every repo in the config needs the `factory` label, or its issues can't be started.
+Triage starts the builds itself: `build_level` in `factory-triage.yml` is 2, so every issue it creates gets the `factory` label. In a chain, that's only the first issue: the rest follow by themselves, so every repo a chain can reach needs builds installed. If the dev wants to choose what gets built, set it to 0 and they add the label, or to 1 to start only level 1 issues. Every repo in the config needs the `factory` label, or its issues can't be started.
 
 ### Add a repo later
 

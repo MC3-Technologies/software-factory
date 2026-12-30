@@ -14,7 +14,7 @@ GitHub workflows that turn small tickets into pull requests, using Claude and [s
 3. Claude reads the code of every repo in your config. It can read files and nothing else: no shell, no network tools, no edits.
 4. Claude picks the repo and a difficulty from 1 to 5, and writes the spec if the work is level 1 or 2, clear, located, small and checkable. If it takes more than one PR, Claude writes a [chain](#chains) of issues. [`triage/prompt.md`](triage/prompt.md) has the full criteria.
 5. A script, [`triage/check.mjs`](triage/check.mjs), enforces the rules, so they don't depend on Claude following them.
-6. A separate job creates the issues, labelled `bug` or `enhancement` and `diff. 1` or `diff. 2`. Only this job can write, and only issues in the repos that get one.
+6. A separate job creates the issues, labelled `bug` or `enhancement` and `diff. 1` or `diff. 2`, with a title like `feat: show the project name in emails`. Then it adds the `factory` label, which starts the build. Only this job can write, and only issues in the repos that get one.
 
 Every run's summary shows the ticket, the decision and why.
 
@@ -24,7 +24,7 @@ Every run's summary shows the ticket, the decision and why.
 2. **Build.** Claude follows [spec-driven development](https://github.com/MC3-Technologies/spec-driven-development): tests first, then the code. If the spec leaves a real question open, it stops and asks on the issue.
 3. **Check.** A clean machine runs your lint, typecheck and tests again. The build is refused if it touched `.github/`, `.claude/` or `factory/`, because those decide how it's checked.
 4. **Review.** Another Claude, which can only read, reviews the change against the spec, for bugs and for security.
-5. **Publish.** The GitHub App commits the change, signed, and opens a draft PR with a preview.
+5. **Publish.** The GitHub App commits the change, signed, and opens a draft PR with a preview. The PR takes the issue's title. If that has no type, it gets `fix:` for a `bug` and `feat:` for anything else.
 6. **Try it.** Claude goes through each acceptance criterion in a browser on the preview, with screenshots. What a preview can't show has to be proven by a test, or is left for you to check by hand.
 7. If something failed, it goes back to step 2, for three rounds at most. Then the PR leaves draft. It lists every criterion with its result, and anything still wrong is at the top.
 
@@ -82,7 +82,7 @@ After that you connect your ticket system, which needs one token and one HTTP re
 
 A repo that builds also gets two short scripts of its own: `factory/setup.sh` gets a fresh runner ready, and `factory/check.sh` runs your lint, typecheck and tests. `init` writes them from what your repo already does.
 
-Start slowly. Triage creates issues without the `factory` label until you raise `build_level` in `factory-triage.yml`, so at first a developer picks what gets built.
+A ticket in scope goes all the way to a PR by itself. To pick what gets built, set `build_level` in `factory-triage.yml` to 0 and add the `factory` label yourself, or to 1 to start only level 1 issues.
 
 **Whoever can start triage can get an issue created**, so keep the token your ticket system uses out of anything public. That token can start every workflow in the repo triage lives in, so avoid a repo whose workflows deploy.
 

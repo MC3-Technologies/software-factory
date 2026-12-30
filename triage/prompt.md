@@ -72,7 +72,7 @@ Issues in a chain are built in the order you list them, one after the other. Eac
 
 An agent that has never seen the ticket builds from this alone, and it stops when the spec doesn't answer something. Settle every detail the code can settle, and name real files, functions and existing patterns. Leave no open questions.
 
-The title says what changes, in one line. The body has exactly these sections, in this order. The title, status, date, ticket number and links between issues are added for you, so start at Background:
+The title says what changes, in one line, as a conventional commit: `feat: show the project name in emails`. Use `fix:` for a bug, `feat:` for something new, or another standard type such as `docs:` or `chore:` when it fits better. Start in lower case after the type. The pull request gets the same title. The body has exactly these sections, in this order. The title, status, date, ticket number and links between issues are added for you, so start at Background:
 
 ```markdown
 ## Background

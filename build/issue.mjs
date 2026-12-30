@@ -16,6 +16,10 @@ export function criteria(body) {
   return rest.slice(0, end < 0 ? undefined : end).flatMap((l) => l.match(/^\s*[-*] \[[ xX]\] (.+)$/)?.[1].trim() ?? [])
 }
 
+/** The title as a conventional commit. One a person wrote without a type gets it from the label. */
+export const conventional = (title, labels) =>
+  /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^()]+\))?!?: \S/.test(title) ? title : `${labels.includes('bug') ? 'fix' : 'feat'}: ${title}`
+
 export function problems(issue) {
   const out = []
   const body = issue.body ?? ''

@@ -56,9 +56,9 @@ jobs:
       dry_run: ${{ inputs.dry_run }}
       as_of: ${{ inputs.as_of }}
       config_file: factory/config.json
-      # 0: a developer adds the `factory` label to start a build. 1: level 1 issues
-      # start by themselves. 2: level 2 issues do too.
-      build_level: 0
+      # 2: every issue gets the `factory` label, which starts its build. 1: only level 1
+      # issues do. 0: a developer adds the label.
+      build_level: 2
     secrets:
       AWS_ROLE_ARN: ${{ secrets.FACTORY_AWS_ROLE_ARN }}
       APP_CLIENT_ID: ${{ secrets.FACTORY_APP_CLIENT_ID }}

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { criteria, problems as issueProblems } from './issue.mjs'
+import { conventional, criteria, problems as issueProblems } from './issue.mjs'
 import { link, previousNote, previousOf } from './links.mjs'
 import { applyPatch, git, problems as patchProblems } from './patch.mjs'
 import { latest, report } from './report.mjs'
@@ -48,6 +48,12 @@ for (const [name, over, expected] of [
 ]) {
   test(`an issue that is ${name} is refused`, () => assert.match(issueProblems(issue(over)).join('\n'), expected))
 }
+
+test('a title gets a type only when it has none', () => {
+  for (const t of ['feat: a', 'fix(api): a', 'feat(ui)!: a']) assert.equal(conventional(t, ['bug']), t)
+  assert.equal(conventional('Date: wrong', ['bug']), 'fix: Date: wrong')
+  assert.equal(conventional('Add a date', ['enhancement']), 'feat: Add a date')
+})
 
 /** A repo with one commit, and the patch that `edit` makes, saved the way the workflow saves it. */
 function patched(edit) {
@@ -143,9 +149,10 @@ test('the first round commits the files as they are, names no author and opens a
     { path: 'a.txt', mode: '100644', type: 'blob', sha: 'blobs-sha' },
     { path: 'old name.txt', mode: '100644', type: 'blob', sha: null },
   ])
-  assert.deepEqual(at('POST repos/acme/shop/git/commits'), { message: 'Fix the date (#7)', tree: 'trees-sha', parents: [p.head] })
+  assert.deepEqual(at('POST repos/acme/shop/git/commits'), { message: 'feat: Fix the date (#7)', tree: 'trees-sha', parents: [p.head] })
   assert.deepEqual(at('POST repos/acme/shop/git/refs'), { ref: 'refs/heads/factory/7-1-1', sha: 'commits-sha' })
   assert.equal(at('POST repos/acme/shop/pulls').draft, true)
+  assert.equal(at('POST repos/acme/shop/pulls').title, 'feat: Fix the date')
   assert.equal(output, 'head=commits-sha\npr=12\n')
 })
 

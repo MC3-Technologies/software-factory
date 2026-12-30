@@ -82,6 +82,7 @@ test('writes an issue only when every rule passes', () => {
   const ok = run(good())
   assert.equal(ok.result.outcome, 'create')
   assert.deepEqual(ok.result.issues[0].labels, ['enhancement', 'diff. 1'])
+  assert.equal(ok.result.issues[0].title, 'feat: Emails name the project')
   assert.equal(ok.result.repos, 'shop')
   assert.ok(ok.issue)
 

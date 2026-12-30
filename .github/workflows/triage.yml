@@ -37,7 +37,7 @@ on:
       build_level:
         description: Highest level that starts a build by itself, through the `factory` label. 0 leaves the label to a developer. Later issues in a chain always start after the one before.
         type: number
-        default: 0
+        default: 2
       model:
         description: A Bedrock inference profile ID.
         type: string
