@@ -2,10 +2,9 @@
 
 GitHub workflows that turn small tickets into pull requests, using Claude and [spec-driven development](https://github.com/MC3-Technologies/spec-driven-development). The factory never merges. A developer does.
 
-| Piece | Status | What it does |
-| --- | --- | --- |
-| **Triage** | Ready to try | Reads a ticket and your code. Creates a GitHub issue with a complete spec, or a short chain of them, or nothing if the ticket is out of scope |
-| **Build** | Ready to try | Takes an issue with the `factory` label to an open pull request, checked on its preview |
+**Triage** reads a ticket and your code, and creates a GitHub issue with a complete spec, or nothing if the ticket is out of scope. **Build** takes that issue to an open pull request, checked on its preview.
+
+![How a ticket becomes an issue, then a pull request that a developer merges](docs/how-it-works.svg)
 
 ## How triage works
 
@@ -20,7 +19,7 @@ Every run's summary shows the ticket, the decision and why.
 
 ## How build works
 
-1. Someone with write access adds the `factory` label to an issue with a finished spec, or triage does. A script checks that it has a level 1 or 2 label and acceptance criteria. If not, it says why on the issue.
+1. Triage adds the `factory` label to the issue it created. Someone with write access can also add it to any issue with a finished spec. A script checks that it has a level 1 or 2 label and acceptance criteria. If not, it says why on the issue.
 2. **Build.** Claude follows [spec-driven development](https://github.com/MC3-Technologies/spec-driven-development): tests first, then the code. If the spec leaves a real question open, it stops and asks on the issue.
 3. **Check.** A clean machine runs your lint, typecheck and tests again. The build is refused if it touched `.github/`, `.claude/` or `factory/`, because those decide how it's checked.
 4. **Review.** Another Claude, which can only read, reviews the change against the spec, for bugs and for security.
@@ -109,7 +108,7 @@ Run `init` in the new repo and it gives you the steps. You reuse the same app an
 
 ## Try it on past tickets
 
-Run `factory-triage.yml` by hand. Set `dry_run` to see the decision without creating an issue, and `as_of` to a date before the fix, so Claude reads the code as it was. Use the ticket's original text: the finished issue gives away the answer.
+Run `factory-triage.yml` by hand. Set `dry_run` to see the decision without creating an issue or starting a build, and `as_of` to a date before the fix, so Claude reads the code as it was. Use the ticket's original text: the finished issue gives away the answer.
 
 ## Develop
 
