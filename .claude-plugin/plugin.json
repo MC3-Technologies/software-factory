@@ -1,0 +1,8 @@
+{
+  "name": "software-factory",
+  "description": "Set up a repo to use the software factory, which turns small tickets into pull requests.",
+  "author": { "name": "MC3 Technologies", "url": "https://github.com/MC3-Technologies" },
+  "homepage": "https://github.com/MC3-Technologies/software-factory",
+  "repository": "https://github.com/MC3-Technologies/software-factory",
+  "license": "MIT"
+}

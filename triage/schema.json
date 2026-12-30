@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "reason", "level", "repo", "repos_touched", "checks", "touches", "files", "issue"],
+  "properties": {
+    "decision": { "type": "string", "enum": ["create", "skip"] },
+    "reason": { "type": "string" },
+    "level": { "type": "integer", "minimum": 1, "maximum": 5 },
+    "repo": { "type": "string" },
+    "repos_touched": { "type": "array", "items": { "type": "string" } },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clear", "located", "small", "checkable"],
+      "properties": {
+        "clear": { "$ref": "#/definitions/check" },
+        "located": { "$ref": "#/definitions/check" },
+        "small": { "$ref": "#/definitions/check" },
+        "checkable": { "$ref": "#/definitions/check" }
+      }
+    },
+    "touches": { "type": "array", "items": { "type": "string", "enum": ["auth", "migration", "infrastructure"] } },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "new"],
+        "properties": { "path": { "type": "string" }, "new": { "type": "boolean" } }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "type", "body"],
+      "properties": {
+        "title": { "type": "string" },
+        "type": { "type": "string", "enum": ["bug", "enhancement"] },
+        "body": { "type": "string" }
+      }
+    }
+  },
+  "definitions": {
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pass", "why"],
+      "properties": { "pass": { "type": "boolean" }, "why": { "type": "string" } }
+    }
+  }
+}

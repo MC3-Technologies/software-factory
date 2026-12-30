@@ -1,0 +1,12 @@
+{
+  "name": "software-factory",
+  "owner": { "name": "MC3 Technologies", "url": "https://github.com/MC3-Technologies" },
+  "description": "Turns small tickets into pull requests with Claude.",
+  "plugins": [
+    {
+      "name": "software-factory",
+      "source": "./",
+      "description": "Set up a repo to use the software factory, which turns small tickets into pull requests."
+    }
+  ]
+}

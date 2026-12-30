@@ -1,0 +1,25 @@
+# Starts a software factory build when an issue gets the `factory` label. The
+# issue's spec is all the build works from. It opens a PR and never merges.
+name: Factory build
+run-name: "Build #${{ github.event.issue.number }}"
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.event.label.name == 'factory'
+    permissions:
+      contents: read
+      id-token: write
+    # Pin to an exact commit: this workflow can push code.
+    uses: MC3-Technologies/software-factory/.github/workflows/build.yml@__SOFTWARE_FACTORY_SHA__
+    with:
+      issue_number: ${{ github.event.issue.number }}
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.FACTORY_AWS_ROLE_ARN }}
+      APP_CLIENT_ID: ${{ secrets.FACTORY_APP_CLIENT_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}

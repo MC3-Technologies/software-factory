@@ -1,0 +1,27 @@
+# Opens a throwaway PR in a product repo, to prove the factory's GitHub App works
+# there. Close the PR and delete its branch afterwards.
+name: Factory setup test
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Product repo, without the owner
+        type: string
+        required: true
+      preview_label:
+        description: Label that starts a preview deploy. Empty if the repo has none
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  setup-test:
+    uses: MC3-Technologies/software-factory/.github/workflows/setup-test.yml@__SOFTWARE_FACTORY_SHA__
+    with:
+      repo: ${{ inputs.repo }}
+      preview_label: ${{ inputs.preview_label }}
+    secrets:
+      APP_CLIENT_ID: ${{ secrets.FACTORY_APP_CLIENT_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}

@@ -1,0 +1,236 @@
+# Reads one ticket and the code, then creates one issue with a complete spec, or
+# nothing. Called from a private repo, which keeps the runs and logs.
+name: Triage
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        description: Which product the ticket names. A hint only.
+        type: string
+        required: true
+      request_type:
+        type: string
+        required: true
+      title:
+        type: string
+        required: true
+      description:
+        type: string
+        required: true
+      ticket_ref:
+        description: The ticket's number. Letters, digits and dashes.
+        type: string
+        required: true
+      config_file:
+        description: Path in the calling repo of the JSON that maps platforms to repos.
+        type: string
+        required: true
+      dry_run:
+        description: Decide and show the issue, but don't create it.
+        type: boolean
+        default: false
+      as_of:
+        description: For testing on past tickets, read the code as it was at this date (2026-01-31).
+        type: string
+        default: ""
+      model:
+        description: A Bedrock inference profile ID.
+        type: string
+        default: us.anthropic.claude-opus-5-5
+      aws_region:
+        type: string
+        default: us-west-2
+      max_turns:
+        type: number
+        default: 80
+    secrets:
+      AWS_ROLE_ARN:
+        required: true
+      APP_CLIENT_ID:
+        required: true
+      APP_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  # Holds no token that can write. The issue is created in the next job.
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      outcome: ${{ steps.check.outputs.outcome }}
+      repo: ${{ steps.check.outputs.repo }}
+    steps:
+      # First, so a run shows what arrived even when a later step fails.
+      - name: Save the ticket
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          REQUEST_TYPE: ${{ inputs.request_type }}
+          TITLE: ${{ inputs.title }}
+          DESCRIPTION: ${{ inputs.description }}
+          REF: ${{ inputs.ticket_ref }}
+        run: |
+          set -euo pipefail
+          jq -n '{ref: env.REF, platform: env.PLATFORM, request_type: env.REQUEST_TYPE, title: env.TITLE, description: env.DESCRIPTION}' > ticket.json
+          {
+            echo '### Ticket'
+            echo '``````json'
+            cat ticket.json
+            echo '``````'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ $REF =~ ^[A-Za-z0-9-]{1,64}$ ]] || { echo "::error::ticket_ref must be letters, digits and dashes"; exit 1; }
+
+      # Read-only, and only for the repos the app is installed on.
+      - name: Get a read token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-issues: read
+
+      - name: Check out this workflow's own files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          token: ${{ steps.app.outputs.token }}
+          path: factory
+          persist-credentials: false
+
+      - name: Check out the config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caller
+          persist-credentials: false
+
+      - name: Read the config and look for an existing issue
+        id: config
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          REF: ${{ inputs.ticket_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          jq '{platforms}' "caller/$CONFIG_FILE" > config.json
+          rm -rf caller
+          mapfile -t repos < <(jq -r --arg owner "$GITHUB_REPOSITORY_OWNER" '.platforms | to_entries[] | "\($owner)/\(.value)"' config.json | sort -u)
+          [ "${#repos[@]}" -gt 0 ] || { echo "::error::no platforms in $CONFIG_FILE"; exit 1; }
+          # A dry run is how past tickets are tested, and those already have an issue.
+          if [ "$DRY_RUN" != true ]; then
+            existing=$(factory/triage/find-duplicate.sh "$REF" "${repos[@]}")
+            if [ -n "$existing" ]; then
+              echo "### Skipped: $REF already has an issue, $existing" >> "$GITHUB_STEP_SUMMARY"
+              echo "duplicate=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          echo "schema=$(jq -c . factory/triage/schema.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Get the code
+        if: steps.config.outputs.duplicate != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          AS_OF: ${{ inputs.as_of }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          for repo in $(jq -r '.platforms[]' config.json | sort -u); do
+            if [ -n "$AS_OF" ]; then
+              git clone -q --filter=blob:none --no-checkout "https://github.com/$GITHUB_REPOSITORY_OWNER/$repo" "repos/$repo"
+              commit=$(git -C "repos/$repo" rev-list -1 --first-parent --before="$AS_OF" HEAD)
+              [ -n "$commit" ] || { echo "::error::$repo has no commit before $AS_OF"; exit 1; }
+              git -C "repos/$repo" checkout -q "$commit"
+            else
+              git clone -q --depth 1 "https://github.com/$GITHUB_REPOSITORY_OWNER/$repo" "repos/$repo"
+            fi
+            rm -rf "repos/$repo/.git"
+          done
+
+      - name: Sign in to AWS
+        if: steps.config.outputs.duplicate != 'true'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.aws_region }}
+          role-session-name: factory-triage-${{ github.run_id }}
+
+      # The agent can read files in this folder and nothing else: no shell, no
+      # network tools, no edits.
+      - name: Triage
+        id: agent
+        if: steps.config.outputs.duplicate != 'true'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          use_bedrock: "true"
+          github_token: ${{ github.token }}
+          prompt: Read `factory/triage/prompt.md` and follow it. The inputs it names are in the current folder.
+          settings: '{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
+          claude_args: |
+            --model ${{ inputs.model }}
+            --max-turns ${{ inputs.max_turns }}
+            --permission-mode dontAsk
+            --setting-sources user
+            --strict-mcp-config
+            --tools Read,Glob,Grep
+            --allowedTools Read,Glob,Grep
+            --json-schema '${{ steps.config.outputs.schema }}'
+
+      - name: Check the answer against the rules
+        id: check
+        if: steps.config.outputs.duplicate != 'true'
+        env:
+          DECISION: ${{ steps.agent.outputs.structured_output }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$DECISION" > decision.json
+          node factory/triage/check.mjs .
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          jq -r '"outcome=\(.outcome)", "repo=\(.repo)"' out/result.json >> "$GITHUB_OUTPUT"
+
+      - name: Keep the decision
+        if: steps.check.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: triage-${{ inputs.ticket_ref }}
+          path: out/
+
+  create-issue:
+    needs: decide
+    if: needs.decide.outputs.outcome == 'create' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Get a token for this one repo
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ needs.decide.outputs.repo }}
+          permission-issues: write
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: triage-${{ inputs.ticket_ref }}
+          path: out
+
+      - name: Create the issue
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository_owner }}/${{ needs.decide.outputs.repo }}
+        run: |
+          set -euo pipefail
+          url=$(gh issue create -R "$REPO" \
+            --title "$(jq -r .title out/result.json)" \
+            --body-file out/issue.md \
+            --label "$(jq -r '.labels | join(",")' out/result.json)")
+          echo "### Created $url" >> "$GITHUB_STEP_SUMMARY"

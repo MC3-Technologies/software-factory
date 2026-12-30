@@ -1,0 +1,62 @@
+# Starts software factory triage for one ticket. The ticket system calls this
+# through the API; a developer can also run it by hand with the same details.
+name: Factory triage
+run-name: Triage ${{ inputs.ticket_ref }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: A platform name from factory/config.json, or "Not sure"
+        type: string
+        required: true
+      request_type:
+        description: Feature Request or Bug/Issue
+        type: string
+        required: true
+      title:
+        type: string
+        required: true
+      description:
+        type: string
+        required: true
+      ticket_ref:
+        description: Ticket number. Letters, digits and dashes
+        type: string
+        required: true
+      dry_run:
+        description: Show the decision but don't create an issue
+        type: boolean
+        default: false
+      as_of:
+        description: For past tickets, read the code as of this date (2026-01-31)
+        type: string
+        default: ""
+
+# One run per ticket at a time, so a ticket sent twice finds the first one's issue.
+concurrency:
+  group: factory-triage-${{ inputs.ticket_ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  triage:
+    permissions:
+      contents: read
+      id-token: write
+    # Pin to an exact commit: this workflow can reach private repos.
+    uses: MC3-Technologies/software-factory/.github/workflows/triage.yml@__SOFTWARE_FACTORY_SHA__
+    with:
+      platform: ${{ inputs.platform }}
+      request_type: ${{ inputs.request_type }}
+      title: ${{ inputs.title }}
+      description: ${{ inputs.description }}
+      ticket_ref: ${{ inputs.ticket_ref }}
+      dry_run: ${{ inputs.dry_run }}
+      as_of: ${{ inputs.as_of }}
+      config_file: factory/config.json
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.FACTORY_AWS_ROLE_ARN }}
+      APP_CLIENT_ID: ${{ secrets.FACTORY_APP_CLIENT_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
