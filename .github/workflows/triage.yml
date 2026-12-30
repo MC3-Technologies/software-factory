@@ -1,5 +1,5 @@
-# Reads one ticket and the code, then creates one issue with a complete spec, or
-# nothing. Called from a private repo, which keeps the runs and logs.
+# Reads one ticket and the code, then creates one issue with a complete spec, a
+# short chain of them, or nothing. Called from a private repo, which keeps the runs and logs.
 name: Triage
 
 on:
@@ -35,7 +35,7 @@ on:
         type: string
         default: ""
       build_level:
-        description: Highest level that starts a build by itself, through the `factory` label. 0 leaves the label to a developer.
+        description: Highest level that starts a build by itself, through the `factory` label. 0 leaves the label to a developer. Later issues in a chain always start after the one before.
         type: number
         default: 0
       model:
@@ -68,7 +68,7 @@ jobs:
       id-token: write
     outputs:
       outcome: ${{ steps.check.outputs.outcome }}
-      repo: ${{ steps.check.outputs.repo }}
+      repos: ${{ steps.check.outputs.repos }}
     steps:
       # First, so a run shows what arrived even when a later step fails.
       - name: Save the ticket
@@ -196,8 +196,9 @@ jobs:
           set -euo pipefail
           printf '%s' "$DECISION" > decision.json
           node factory/triage/check.mjs .
+          cp factory/triage/create.mjs out/
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
-          jq -r '"outcome=\(.outcome)", "repo=\(.repo)"' out/result.json >> "$GITHUB_OUTPUT"
+          jq -r '"outcome=\(.outcome)", "repos=\(.repos)"' out/result.json >> "$GITHUB_OUTPUT"
 
       - name: Keep the decision
         if: steps.check.outcome == 'success'
@@ -206,20 +207,20 @@ jobs:
           name: triage-${{ inputs.ticket_ref }}
           path: out/
 
-  create-issue:
+  create-issues:
     needs: decide
     if: needs.decide.outputs.outcome == 'create' && !inputs.dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Get a token for this one repo
+      - name: Get a token for only the repos that get an issue
         id: app
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ needs.decide.outputs.repo }}
+          repositories: ${{ needs.decide.outputs.repos }}
           permission-issues: write
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -227,16 +228,10 @@ jobs:
           name: triage-${{ inputs.ticket_ref }}
           path: out
 
-      - name: Create the issue
+      - name: Create the issues
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPO: ${{ github.repository_owner }}/${{ needs.decide.outputs.repo }}
           BUILD_LEVEL: ${{ inputs.build_level }}
         run: |
           set -euo pipefail
-          labels=$(jq -r --argjson max "$BUILD_LEVEL" '.labels + (if .decision.level <= $max then ["factory"] else [] end) | join(",")' out/result.json)
-          url=$(gh issue create -R "$REPO" \
-            --title "$(jq -r .title out/result.json)" \
-            --body-file out/issue.md \
-            --label "$labels")
-          echo "### Created $url" >> "$GITHUB_STEP_SUMMARY"
+          node out/create.mjs out "$GITHUB_REPOSITORY_OWNER" "$BUILD_LEVEL" | sed 's/^/Created /' | tee -a "$GITHUB_STEP_SUMMARY"

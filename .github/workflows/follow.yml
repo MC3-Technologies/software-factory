@@ -1,0 +1,77 @@
+# Keeps the next PR in a chain in step when the PR it builds on changes or merges.
+name: Follow
+
+on:
+  workflow_call:
+    secrets:
+      APP_CLIENT_ID:
+        required: true
+      APP_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Get a read token
+        id: read
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+
+      - name: Check out this workflow's own files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          token: ${{ steps.read.outputs.token }}
+          path: factory
+          persist-credentials: false
+
+      - name: Find the next PR
+        id: next
+        env:
+          GH_TOKEN: ${{ steps.read.outputs.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          BOT: ${{ steps.read.outputs.app-slug }}[bot]
+        run: |
+          set -euo pipefail
+          [[ $BRANCH =~ ^factory/([0-9]+)- ]] || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/issues/${BASH_REMATCH[1]}" > issue.json
+          next=$(node factory/build/links.mjs issue.json Next "$BOT" "$GITHUB_REPOSITORY_OWNER")
+          [ -n "$next" ] || exit 0
+          read -r repo number <<<"$next"
+          pr=$(gh pr list -R "$repo" --state open --limit 500 --json number,headRefName \
+            --jq "[.[] | select(.headRefName | startswith(\"factory/$number-\"))][0].number // empty")
+          [ -n "$pr" ] || exit 0
+          { echo "repo=${repo#*/}"; echo "pr=$pr"; } >> "$GITHUB_OUTPUT"
+
+      - name: Get a write token for only its repo
+        id: write
+        if: steps.next.outputs.pr
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.next.outputs.repo }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Bring it up to date
+        if: steps.next.outputs.pr
+        env:
+          GH_TOKEN: ${{ steps.write.outputs.token }}
+          READ_TOKEN: ${{ steps.read.outputs.token }}
+          REPO: ${{ github.repository_owner }}/${{ steps.next.outputs.repo }}
+          PR: ${{ steps.next.outputs.pr }}
+        run: gh auth setup-git && node factory/build/follow.mjs "$REPO" "$PR"

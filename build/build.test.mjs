@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { criteria, problems as issueProblems } from './issue.mjs'
+import { link, previousNote, previousOf } from './links.mjs'
 import { applyPatch, git, problems as patchProblems } from './patch.mjs'
 import { latest, report } from './report.mjs'
 import { feedback, settle } from './settle.mjs'
@@ -100,24 +101,29 @@ test('a patch may not add links, or be empty', () => {
 })
 
 /** Runs publish.mjs against a fake gh that logs each request. */
-function publish(p, env, verified = true) {
+function publish(p, env, verified = true, previous = null) {
   const log = join(p.dir, 'log')
   writeFileSync(
     join(p.dir, 'gh'),
     `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require('node:fs')
 const [, , , , method, path] = process.argv
+if (method === 'GET') {
+  console.log(JSON.stringify(path.includes('matching-refs') ? [{ ref: 'refs/heads/main' }] : { default_branch: 'main' }))
+  process.exit()
+}
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ call: method + ' ' + path, body: JSON.parse(readFileSync(0, 'utf8')) }) + '\\n')
 console.log(JSON.stringify({ sha: path.split('/').at(-1) + '-sha', number: 12, verification: { verified: ${verified} } }))
 `,
   )
   chmodSync(join(p.dir, 'gh'), 0o755)
   writeFileSync(join(p.dir, 'issue.json'), JSON.stringify(issue()))
+  if (previous) mkdirSync(join(p.dir, 'previous')), writeFileSync(join(p.dir, 'previous/pr.json'), JSON.stringify(previous))
   const output = join(p.dir, 'output')
   writeFileSync(output, '')
   const run = spawnSync('node', [join(here, 'publish.mjs'), p.repo, p.patch], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${p.dir}:${process.env.PATH}`, REPO: 'acme/shop', BRANCH: 'factory/7-1-1', BASE_BRANCH: 'main', HEAD: p.head, ISSUE: join(p.dir, 'issue.json'), GITHUB_OUTPUT: output, ...env },
+    env: { ...process.env, PATH: `${p.dir}:${process.env.PATH}`, REPO: 'acme/shop', BRANCH: 'factory/7-1-1', BASE_BRANCH: 'main', HEAD: p.head, KIT: p.dir, GITHUB_OUTPUT: output, ...env },
   })
   const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
   return { ...run, calls, output: readFileSync(output, 'utf8') }
@@ -143,6 +149,12 @@ test('the first round commits the files as they are, names no author and opens a
   assert.equal(output, 'head=commits-sha\npr=12\n')
 })
 
+test('a PR on top of another says so, and falls back when that branch is gone', () => {
+  const pr = publish(patched(edit), { ROUND: '1', BASE_BRANCH: 'factory/6-1-1' }, true, previous).calls.at(-1).body
+  assert.equal(pr.base, 'main')
+  assert.deepEqual(previousOf(pr.body), { repo: 'acme/api', number: 6, sha: previous.sha })
+})
+
 test('a later round adds a commit without forcing, and opens no second PR', () => {
   const { calls } = publish(patched(edit), { ROUND: '2' })
   assert.deepEqual(calls.at(-1), { call: 'PATCH repos/acme/shop/git/refs/heads/factory/7-1-1', body: { sha: 'commits-sha', force: false } })
@@ -155,6 +167,88 @@ test('an unsigned commit or a refused patch never reaches a branch', () => {
   const bad = publish(patched((d) => writeFileSync(join(d, 'factory/check.sh'), 'true\n')), { ROUND: '1' })
   assert.notEqual(bad.status, 0)
   assert.deepEqual(bad.calls, [])
+})
+
+const previous = { repo: 'acme/api', number: 6, sha: 'a'.repeat(40), merged: false }
+
+test('a link counts only in an issue the factory created, and within its owner', () => {
+  const chained = (over) => issue({ user: { login: 'fac[bot]' }, body: `**After**: acme/api#6\n**Next**: evil/x#9\n${body}`, ...over })
+  assert.deepEqual(link(chained(), 'After', 'fac[bot]', 'Acme'), { repo: 'acme/api', number: 6 })
+  assert.equal(link(chained(), 'Next', 'fac[bot]', 'acme'), null)
+  assert.equal(link(chained({ user: { login: 'someone' } }), 'After', 'fac[bot]', 'acme'), null)
+  assert.equal(link(issue({ user: { login: 'fac[bot]' } }), 'After', 'fac[bot]', 'acme'), null)
+})
+
+test('a merged PR needs no merge-first note', () => assert.equal(previousNote({ ...previous, merged: true }), ''))
+
+/** PR 1 and PR 2 stacked on it, with PR 1 squash merged. Runs follow.mjs on PR 2. */
+function follow({ first = (d) => d, second, main = () => {}, repo = 'acme/shop', draft = false, comments = [] }) {
+  const dir = temp()
+  const origin = join(dir, 'origin')
+  mkdirSync(origin)
+  const run = (...args) => git(origin, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' }).trim()
+  const save = (name, text) => (writeFileSync(join(origin, name), text), run('add', '-A'), run('commit', '-qm', name), run('rev-parse', 'HEAD'))
+  run('init', '-q', '-b', 'main')
+  save('a.txt', '1\n2\n3\n4\n5\n6\n7\n8\n9\n')
+  run('checkout', '-qb', 'factory/1-1-1')
+  const built = save('a.txt', 'ONE\n2\n3\n4\n5\n6\n7\n8\n9\n')
+  run('checkout', '-qb', 'factory/2-1-1')
+  const head = save('a.txt', second)
+  run('checkout', '-q', 'factory/1-1-1')
+  first(save)
+  run('checkout', '-q', 'main')
+  main(save)
+  run('merge', '-q', '--squash', 'factory/1-1-1', '--no-stat')
+  run('commit', '-qm', 'squashed')
+  const squashed = run('rev-parse', 'HEAD')
+  const answers = {
+    'repos/acme/shop/pulls/2': { state: 'open', draft, body: previousNote({ repo, number: 1, sha: built }), head: { ref: 'factory/2-1-1' }, base: { ref: 'factory/1-1-1' } },
+    [`repos/${repo}/pulls/1`]: { merged: true, merge_commit_sha: squashed, head: { sha: run('rev-parse', 'factory/1-1-1') } },
+    'repos/acme/shop': { default_branch: 'main' },
+    'repos/acme/shop/issues/2/comments?per_page=100': comments,
+  }
+  const log = join(dir, 'log')
+  writeFileSync(log, '')
+  writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require('node:fs')
+const [, , , , method, path] = process.argv
+if (method === 'GET') return console.log(JSON.stringify(${JSON.stringify(answers)}[path]))
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ call: method + ' ' + path, body: JSON.parse(readFileSync(0, 'utf8')) }) + '\\n')
+console.log(JSON.stringify({ sha: 'new', verification: { verified: true } }))
+`, { mode: 0o755 })
+  const r = spawnSync('node', [join(here, 'follow.mjs'), 'acme/shop', '2'], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GIT_URL: origin, GH_TOKEN: 'w', READ_TOKEN: 'r' } })
+  assert.equal(r.status, 0, r.stderr)
+  const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  return { calls, head, squashed, names: calls.map((c) => c.call.replace('repos/acme/shop/', '')) }
+}
+
+test('after a squash merge, a PR that edits the same lines moves over without a conflict', () => {
+  // Git alone calls this a conflict: both sides changed line 1.
+  const { calls, names, head, squashed } = follow({ second: 'ONE!\n2\n3\n4\n5\n6\n7\n8\n9\n', main: (save) => save('b.txt', 'other work\n'), first: (save) => save('a.txt', 'ONE\n2\n3\n4\n5\n6\n7\n8\nNINE\n') })
+  const at = (name) => calls[names.indexOf(name)].body
+  assert.equal(Buffer.from(at('POST git/blobs').content, 'base64').toString(), 'ONE!\n2\n3\n4\n5\n6\n7\n8\nNINE\n')
+  assert.deepEqual(at('POST git/trees').tree.map((f) => f.path), ['a.txt', 'b.txt'])
+  assert.deepEqual(at('POST git/commits').parents, [head, squashed])
+  assert.deepEqual(at('PATCH git/refs/heads/factory/2-1-1'), { sha: 'new', force: false })
+  assert.deepEqual(at('PATCH pulls/2'), { base: 'main' })
+  assert.equal(names.filter((n) => n === 'POST git/blobs').length, 1)
+})
+
+test('a real overlap is left to a developer', () => {
+  const { calls, names } = follow({ second: 'ONE!\n2\n3\n4\n5\n6\n7\n8\n9\n', first: (save) => save('a.txt', 'UNO\n2\n3\n4\n5\n6\n7\n8\n9\n') })
+  assert.deepEqual(names, ['POST issues/2/comments', 'PATCH pulls/2'])
+  assert.match(calls[0].body.body, /- `a\.txt`/)
+})
+
+test('a PR that is still being built is left alone', () => assert.deepEqual(follow({ second: 'x\n', draft: true }).names, []))
+
+test('a PR in another repo is told once that the one before it changed', () => {
+  const changed = { second: 'x\n', repo: 'acme/api', first: (save) => save('a.txt', 'changed\n') }
+  const { calls, names } = follow(changed)
+  assert.deepEqual(names, ['POST issues/2/comments'])
+  assert.match(calls[0].body.body, /acme\/api#1 has changed/)
+  assert.deepEqual(follow({ ...changed, comments: [calls[0].body] }).names, [])
+  assert.deepEqual(follow({ second: 'x\n', repo: 'acme/api' }).names, [])
 })
 
 const code = { outcome: 'built', question: '', summary: 'Fixed it.', deviations: [] }
@@ -204,6 +298,12 @@ test('a clean PR has no warning and lists what is left to check by hand', () => 
   assert.match(text, /touches \*\*auth\*\*/)
   assert.match(text, /Closes #7/)
   assert.match(text, /- \[ \] 2\. A future date is refused: send it/)
+})
+
+test('a PR that builds on another says which to merge first, and can be found again', () => {
+  const text = report(issue(), settle(round()), { ...links, previous })
+  assert.match(text, /^> \[!IMPORTANT\]\n> \*\*Merge acme\/api#6 first/)
+  assert.deepEqual(previousOf(text), { repo: 'acme/api', number: 6, sha: previous.sha })
 })
 
 test('what failed is at the top of the PR', () => {

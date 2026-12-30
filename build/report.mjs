@@ -1,7 +1,9 @@
 // Writes the PR's final description.
-// Usage: RUN_URL=... PREVIEW_URL=... node report.mjs <issue.json> <result.json of each round, in order>
-import { readFileSync } from 'node:fs'
+// Usage: RUN_URL=... PREVIEW_URL=... node report.mjs <kit dir> <result.json of each round, in order>
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { previousNote } from './links.mjs'
 
 const cell = (s) => String(s).replaceAll('|', '\\|').replace(/\s*\n\s*/g, ' ')
 const RESULTS = { pass: 'Passed on the preview', tested: 'Passed by test', fail: '**Failed**', manual: 'Check by hand', unchecked: 'Not checked' }
@@ -13,7 +15,7 @@ export function latest(results) {
   return last.next === 'stop' && results.length > 1 ? { ...results.at(-2), next: 'stop', reason: last.reason } : last
 }
 
-export function report(issue, r, { runUrl, previewUrl, rounds }) {
+export function report(issue, r, { runUrl, previewUrl, rounds, previous }) {
   const touches = issue.body?.match(/^\*\*Touches\*\*:\s*(.+)$/im)?.[1].trim()
   const blocking = r.findings.filter((f) => f.severity === 'blocking')
   const count = (result) => r.criteria.filter((c) => c.result === result).length
@@ -26,7 +28,7 @@ export function report(issue, r, { runUrl, previewUrl, rounds }) {
     ...(r.preview === 'failed' ? ["The preview didn't deploy, so nothing was checked in a browser."] : []),
   ]
   const finding = (f) => `\`${f.file}\`: ${cell(f.issue)} Suggested fix: ${cell(f.fix)}`
-  return [
+  return previousNote(previous) + [
     ...(warnings.length ? ['> [!WARNING]', `> **Not ready to merge** after ${rounds} round(s).`, ...warnings.map((w) => `> - ${w}`), ''] : []),
     ...(touches ? ['> [!IMPORTANT]', `> This touches **${touches}**.`, ''] : []),
     `Closes #${issue.number}`,
@@ -53,7 +55,11 @@ export function report(issue, r, { runUrl, previewUrl, rounds }) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [issue, ...results] = process.argv.slice(2).map((f) => JSON.parse(readFileSync(f, 'utf8')))
+  const [kit, ...files] = process.argv.slice(2)
+  const json = (f) => JSON.parse(readFileSync(f, 'utf8'))
+  const previousFile = join(kit, 'previous/pr.json')
+  const previous = existsSync(previousFile) ? json(previousFile) : null
+  const results = files.map(json)
   const { RUN_URL, PREVIEW_URL } = process.env
-  process.stdout.write(report(issue, latest(results), { runUrl: RUN_URL, previewUrl: PREVIEW_URL, rounds: results.length }))
+  process.stdout.write(report(json(join(kit, 'issue.json')), latest(results), { runUrl: RUN_URL, previewUrl: PREVIEW_URL, rounds: results.length, previous }))
 }

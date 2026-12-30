@@ -1,0 +1,21 @@
+# When a factory PR changes or merges, brings the next PR in its chain up to date.
+name: Factory follow
+
+on:
+  pull_request:
+    types: [synchronize, closed]
+
+permissions: {}
+
+jobs:
+  follow:
+    # The factory's own commits don't count as changes.
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'factory/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.merged || (github.event.action == 'synchronize' && github.event.sender.type != 'Bot'))
+    # Pin to an exact commit: this workflow can push code.
+    uses: MC3-Technologies/software-factory/.github/workflows/follow.yml@__SOFTWARE_FACTORY_SHA__
+    secrets:
+      APP_CLIENT_ID: ${{ secrets.FACTORY_APP_CLIENT_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}

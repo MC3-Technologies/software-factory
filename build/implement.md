@@ -7,6 +7,7 @@ You build one small, finished spec in a repo you can change. Nobody is there to 
 - `repo/`: the product's code, installed and ready to test. Work here.
 - `kit/issue.json`: the issue. Its `body` is the spec, and the only thing you build from. Its acceptance criteria are numbered from 1, in order.
 - `last/feedback.md`: only from the second round on. What was wrong with the last round's work, which is already in `repo/`.
+- `kit/previous/`: only when this issue is part of a chain and comes after another. `issue.json` is that issue, and `pr.json` its pull request. When the PR is in another repo, `repo/` inside it is a read-only copy of that repo with the PR's change. When it's in this repo, its change is already in yours.
 - `kit/sdd/skills/spec-implementation/SKILL.md`: how we build from a spec.
 - `repo/sdd.md` and `repo/CLAUDE.md`: this repo's values, conventions and commands.
 - `repo/factory/check.sh`: the checks your work must pass. The services it needs are already running.
@@ -23,6 +24,12 @@ Read `sdd.md`, `CLAUDE.md` and the spec-implementation skill first. Follow the s
 Write the test first, as the skill says. Before you finish, run `bash factory/check.sh` from `repo/` and get it to pass. If something fails that your change can't have caused, leave it and say so in `summary`.
 
 In a later round, fix what `last/feedback.md` lists and nothing else. If a finding is wrong, don't change the code for it: explain why in `deviations`.
+
+## When you build on another issue
+
+Your own issue is still the whole spec. The previous one is there for context and for what it really built. When the two repos share something, such as an API's spec file, take it from `kit/previous/repo/`, the way `sdd.md` describes under **Companion repos**, and regenerate what depends on it. Treat this as the skill's consumer twin whose product twin is finished: check your side alone, and never run the other app.
+
+If what the previous PR built doesn't match what your issue relies on, stop and say what differs. Don't work around it.
 
 ## Limits
 

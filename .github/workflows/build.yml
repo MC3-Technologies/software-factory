@@ -65,6 +65,8 @@ jobs:
       base_branch: ${{ steps.issue.outputs.base_branch }}
       branch: ${{ steps.issue.outputs.branch }}
       bot: ${{ steps.app.outputs.app-slug }}
+      next_repo: ${{ steps.issue.outputs.next_repo }}
+      next_number: ${{ steps.issue.outputs.next_number }}
     steps:
       - name: Sign in as the GitHub App
         id: app
@@ -126,6 +128,34 @@ jobs:
               || problems+=$'\n'"- The repo has no \`$file\`. Run \`/software-factory:init\` in it."
           done
 
+          # In a chain, this build starts from the work of the issue before it.
+          after=$(node kit/factory/build/links.mjs kit/issue.json After "$BOT" "$GITHUB_REPOSITORY_OWNER")
+          if [ -n "$after" ]; then
+            read -r repo number <<<"$after"
+            mkdir kit/previous
+            gh api "repos/$repo/issues/$number" > kit/previous/issue.json
+            gh pr list -R "$repo" --state all --limit 500 --json number,url,state,isDraft,headRefName,headRefOid,mergeCommit > prs.json
+            jq --arg repo "$repo" --arg prefix "factory/$number-" '
+              [.[] | select((.headRefName | startswith($prefix)) and .state != "CLOSED" and (.isDraft | not))][0]
+              | if . == null then empty else {repo: $repo, number, url, merged: (.state == "MERGED"), branch: .headRefName, sha: (.mergeCommit.oid // .headRefOid)} end
+            ' prs.json > kit/previous/pr.json
+            if [ ! -s kit/previous/pr.json ]; then
+              problems+=$'\n'"- It comes after $repo#$number, which has no finished factory PR yet."
+            elif [ "${repo,,}" != "${GITHUB_REPOSITORY,,}" ]; then
+              # Artifacts can be read by anyone who can read this repo.
+              private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
+              if [ "$private" = false ] && [ "$(gh api "repos/$repo" --jq .private)" = true ]; then
+                problems+=$'\n'"- It builds on $repo, which is private, and this repo is public."
+              fi
+              { echo "previous_repo=$repo"; echo "previous_sha=$(jq -r .sha kit/previous/pr.json)"; } >> "$GITHUB_OUTPUT"
+            elif [ "$(jq .merged kit/previous/pr.json)" = false ]; then
+              base=$(jq -r .sha kit/previous/pr.json)
+              branch=$(jq -r .branch kit/previous/pr.json)
+            fi
+          elif jq -r '.body // ""' kit/issue.json | grep -q '^\*\*After\*\*:'; then
+            problems+=$'\n'"- It has an \`After\` line, which only counts in issues the factory created. Remove the line, or build this one yourself."
+          fi
+
           if [ -n "$problems" ]; then
             printf 'The factory did not build this.\n\n%s\n\nFix that and add the `factory` label again. [Run](%s)\n' "$problems" "$RUN_URL" > comment.md
             cat comment.md >> "$GITHUB_STEP_SUMMARY"
@@ -139,6 +169,21 @@ jobs:
             echo "base_branch=$branch"
             echo "branch=factory/$NUMBER-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_OUTPUT"
+          next=$(node kit/factory/build/links.mjs kit/issue.json Next "$BOT" "$GITHUB_REPOSITORY_OWNER")
+          if [ -n "$next" ]; then
+            read -r repo number <<<"$next"
+            { echo "next_repo=${repo#*/}"; echo "next_number=$number"; } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get the code this builds on
+        if: steps.issue.outputs.ok == 'true' && steps.issue.outputs.previous_repo != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.issue.outputs.previous_repo }}
+          ref: ${{ steps.issue.outputs.previous_sha }}
+          token: ${{ steps.app.outputs.token }}
+          path: kit/previous/repo
+          persist-credentials: false
 
       - name: Keep the files the other jobs use
         if: steps.issue.outputs.ok == 'true'
@@ -147,6 +192,7 @@ jobs:
           name: factory-kit
           path: kit/
           overwrite: true
+          retention-days: 7
 
   round-1:
     needs: start
@@ -251,8 +297,20 @@ jobs:
           path: results
           merge-multiple: true
 
+      - name: Get a token that reads the PR this one builds on
+        id: read
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-pull-requests: read
+
       - name: Hand over to a developer
+        id: handover
         env:
+          READ_TOKEN: ${{ steps.read.outputs.token }}
+          NEXT: ${{ needs.start.outputs.next_repo && format('{0}/{1}#{2}', github.repository_owner, needs.start.outputs.next_repo, needs.start.outputs.next_number) }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           NUMBER: ${{ inputs.issue_number }}
@@ -267,7 +325,7 @@ jobs:
           pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
 
           if [ -n "$pr" ] && [ "${#results[@]}" -gt 0 ]; then
-            PREVIEW_URL=${PREVIEW_TEMPLATE//'{pr}'/$pr} node kit/factory/build/report.mjs kit/issue.json "${results[@]}" > body.md
+            PREVIEW_URL=${PREVIEW_TEMPLATE//'{pr}'/$pr} node kit/factory/build/report.mjs kit "${results[@]}" > body.md
             if [ "$CRASHED" = true ]; then
               { printf '> [!CAUTION]\n> The factory broke down before it finished, so this may describe an earlier commit. [Run](%s)\n\n' "$RUN_URL"; cat body.md; } > full.md
               mv full.md body.md
@@ -280,7 +338,19 @@ jobs:
               "$RUN_URL" "${pr:+ The unfinished work is in #$pr. Close it before you try again.}" > comment.md
           elif [ -n "$pr" ]; then
             gh pr ready "$pr"
-            printf 'Ready for review: #%s\n' "$pr" > comment.md
+            # The PR this one builds on may have changed or merged during the build.
+            gh auth setup-git
+            behind=
+            node kit/factory/build/follow.mjs "$GH_REPO" "$pr" || behind=" It couldn't be compared with the PR it builds on, so check that one for newer changes."
+            printf 'Ready for review: #%s.%s\n' "$pr" "$behind" > comment.md
+            if [ -n "$NEXT" ]; then
+              if [ "$(jq -r .next "${results[-1]}")" = "done" ]; then
+                printf '\nNext in the chain: %s, which starts now.\n' "$NEXT" >> comment.md
+                echo "start_next=true" >> "$GITHUB_OUTPUT"
+              else
+                printf '\nNext in the chain is %s. It waits, because something here still fails. Once #%s is fixed, add the `factory` label to that issue.\n' "$NEXT" "$pr" >> comment.md
+              fi
+            fi
           else
             { printf 'The factory stopped, because a developer has to decide something first:\n\n'
               jq -r .reason "${results[-1]}"
@@ -289,3 +359,28 @@ jobs:
           gh issue comment "$NUMBER" --body-file comment.md
           gh issue edit "$NUMBER" --remove-label factory
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Get a token for the next issue's repo
+        id: next
+        if: steps.handover.outputs.start_next == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ needs.start.outputs.next_repo }}
+          permission-issues: write
+      # A label the app adds starts a workflow. One added with the built-in token wouldn't.
+      - name: Start the next build
+        if: steps.handover.outputs.start_next == 'true'
+        env:
+          GH_TOKEN: ${{ steps.next.outputs.token }}
+          REPO: ${{ github.repository_owner }}/${{ needs.start.outputs.next_repo }}
+          NUMBER: ${{ needs.start.outputs.next_number }}
+        run: gh api "repos/$REPO/issues/$NUMBER/labels" -f 'labels[]=factory' --silent
+      - name: Say so if the next build couldn't start
+        if: failure() && steps.handover.outputs.start_next == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          NUMBER: ${{ inputs.issue_number }}
+        run: gh issue comment "$NUMBER" -R "$GITHUB_REPOSITORY" --body "The next build couldn't be started. Check that the factory's app is installed on that repo, then add the \`factory\` label there."

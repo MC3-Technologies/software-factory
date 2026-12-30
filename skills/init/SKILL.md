@@ -11,10 +11,10 @@ There are two separate workflows. Any repo can have either or both:
 
 | Workflow | Starts when | What it does | Files |
 |---|---|---|---|
-| **Triage** | Something calls it with a ticket, through `workflow_dispatch` | Creates one issue with a complete spec, or nothing | `.github/workflows/factory-triage.yml`, `factory/config.json` |
-| **Build** | An issue gets the `factory` label | Takes that issue to an open PR in the same repo | `.github/workflows/factory-build.yml`, `factory/setup.sh`, `factory/check.sh` |
+| **Triage** | Something calls it with a ticket, through `workflow_dispatch` | Creates an issue with a complete spec, a chain of two or three that build on each other, or nothing | `.github/workflows/factory-triage.yml`, `factory/config.json` |
+| **Build** | An issue gets the `factory` label | Takes that issue to an open PR in the same repo | `.github/workflows/factory-build.yml`, `.github/workflows/factory-follow.yml`, `factory/setup.sh`, `factory/check.sh` |
 
-The issue is the only link between them, so they don't have to be in the same repo. Triage creates issues in whichever repos its config lists. That gives two layouts:
+Issues are the only link between them, so they don't have to be in the same repo. Triage creates issues in whichever repos its config lists. That gives two layouts:
 
 - **One repo:** both workflows in it. The config lists only that repo.
 - **Several repos:** triage once, in a private repo that isn't a product, and build in each product. One triage sees all the code, so it can send a ticket to the right repo when it names the wrong one. The ticket system's token also stays away from repos that deploy.
@@ -59,13 +59,14 @@ Skip this if they only want builds.
 1. Copy `factory-triage.yml` to `.github/workflows/`.
 2. Copy `config.json` to `factory/config.json`. Ask for the platform names as the ticket form spells them, and the repo for each: just its name, without the owner. For one repo, that's a single line naming this repo. Check that every repo exists in this organization with `gh repo view`.
 3. Each repo in the config needs `sdd.md` and the labels `bug`, `enhancement`, `diff. 1` and `diff. 2`. See **Prepare a repo for issues** below for this repo, and tell the dev which others still need it.
+4. Triage can split a ticket across repos, and learns which repo goes first from **Companion repos** in their `sdd.md`. If a repo depends on another and that section doesn't say so, tell the dev.
 
 ## Step 4 - Build
 
 Skip this if they only want triage.
 
 1. Do **Prepare a repo for issues** below.
-2. Copy `factory-build.yml` to `.github/workflows/`. Take the preview label and address from `sdd.md` → **Preview and release**, and write the PR number in the address as `{pr}`. The environment is the one the preview's deploy job names in its workflow. Check it with `gh api "repos/<this repo>/deployments?environment=<name>&per_page=1"`: the build waits for that deployment. Without previews, leave all three empty. For Node, use the version the repo's CI uses, or leave it empty.
+2. Copy `factory-build.yml` and `factory-follow.yml` to `.github/workflows/`. The second keeps chained PRs up to date. In the first, take the preview label and address from `sdd.md` → **Preview and release**, and write the PR number in the address as `{pr}`. The environment is the one the preview's deploy job names in its workflow. Check it with `gh api "repos/<this repo>/deployments?environment=<name>&per_page=1"`: the build waits for that deployment. Without previews, leave all three empty. For Node, use the version the repo's CI uses, or leave it empty.
 3. Copy `setup.sh` and `check.sh` to `factory/`, and fill them in from `CLAUDE.md` → **Verification Commands**, the repo's CI and its test docs:
    - **`setup.sh`** takes a fresh Ubuntu runner, which has Docker and Node, to the point where every check can run. If the repo has one command for its local stack, use it, in the form that returns when the stack is up. For private npm packages, write the token first: `npm config set //npm.pkg.github.com/:_authToken "$GITHUB_TOKEN"`. Use only made-up values, never a real secret.
    - **`check.sh`** runs lint, typecheck, the tests and any check of generated files. It has to pass on the default branch today, because every build must pass it. If something there already fails, leave it out, say so in a comment, and tell the dev.
@@ -136,7 +137,7 @@ Then give the dev this list. Leave out what's done (`gh secret list -R <repo>` s
 
    Send a test ticket with quotes and line breaks in the description, and compare it with the **Ticket** block in the run's summary. Take out `dry_run` to go live.
 
-Triage doesn't start builds at first: `build_level` in `factory-triage.yml` is 0, so a developer adds the `factory` label. Once most of the PRs merge with few changes, set it to 1, and later to 2. Every repo in the config needs the `factory` label before that.
+Triage doesn't start builds at first: `build_level` in `factory-triage.yml` is 0, so a developer adds the `factory` label. In a chain, that's only the first issue: the rest start by themselves, so every repo a chain can reach needs builds installed. Once most of the PRs merge with few changes, set it to 1, and later to 2. Every repo in the config needs the `factory` label, or its issues can't be started.
 
 ### Add a repo later
 

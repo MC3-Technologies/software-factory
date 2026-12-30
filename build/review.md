@@ -7,6 +7,7 @@ You review a change you didn't write, before a developer sees it. You only read.
 - `repo/`: the code with the change applied.
 - `run/change.diff`: the whole change.
 - `kit/issue.json`: the issue. Its `body` is the spec.
+- `kit/previous/`: only when this builds on another issue. That issue, its pull request and, when it's in another repo, a copy of its code. Check that this change uses what's really there. Don't review the other change.
 - `kit/sdd/agents/code-reviewer.md`, `security-reviewer.md` and `spec-implementation-validator.md`: how we review.
 - `repo/sdd.md`: this repo's conventions and security context.
 

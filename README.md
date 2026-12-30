@@ -4,7 +4,7 @@ GitHub workflows that turn small tickets into pull requests, using Claude and [s
 
 | Piece | Status | What it does |
 | --- | --- | --- |
-| **Triage** | Ready to try | Reads a ticket and your code. Creates one GitHub issue with a complete spec, or nothing if the ticket is out of scope |
+| **Triage** | Ready to try | Reads a ticket and your code. Creates a GitHub issue with a complete spec, or a short chain of them, or nothing if the ticket is out of scope |
 | **Build** | Ready to try | Takes an issue with the `factory` label to an open pull request, checked on its preview |
 
 ## How triage works
@@ -12,9 +12,9 @@ GitHub workflows that turn small tickets into pull requests, using Claude and [s
 1. Something sends it a ticket: platform, request type, title, description and ticket number. Any ticket system that can call the GitHub API will do.
 2. If an issue already names that ticket on its `**Source**` line, it stops.
 3. Claude reads the code of every repo in your config. It can read files and nothing else: no shell, no network tools, no edits.
-4. Claude picks the repo and a difficulty from 1 to 5, and writes the spec if the work is level 1 or 2, clear, located, small and checkable. [`triage/prompt.md`](triage/prompt.md) has the full criteria.
+4. Claude picks the repo and a difficulty from 1 to 5, and writes the spec if the work is level 1 or 2, clear, located, small and checkable. If it takes more than one PR, Claude writes a [chain](#chains) of issues. [`triage/prompt.md`](triage/prompt.md) has the full criteria.
 5. A script, [`triage/check.mjs`](triage/check.mjs), enforces the rules, so they don't depend on Claude following them.
-6. A separate job creates the issue, labelled `bug` or `enhancement` and `diff. 1` or `diff. 2`. Only this job can write, and only issues in that one repo.
+6. A separate job creates the issues, labelled `bug` or `enhancement` and `diff. 1` or `diff. 2`. Only this job can write, and only issues in the repos that get one.
 
 Every run's summary shows the ticket, the decision and why.
 
@@ -30,9 +30,27 @@ Every run's summary shows the ticket, the decision and why.
 
 Builds in one repo run one at a time. The `factory` label comes off at the end, so adding it again starts a new build. A preview stays up until its PR closes, so if your previews share limited space, review PRs before you queue more.
 
+## Chains
+
+Some small changes don't fit in one PR, such as a new API field and the app that shows it. Triage can split a ticket into two or three issues that build on each other, in one repo or several. There's nothing to configure: it reads each repo's `sdd.md` to learn which repos depend on which.
+
+1. Each issue is a complete spec of its own. An `**After**` and a `**Next**` line link them in order.
+2. Only the first issue gets the `factory` label. When its PR is ready and everything passed, the factory labels the next one. If something failed, the chain waits for a developer.
+3. The next build gets the previous issue and its PR's code, which isn't merged yet. In the same repo it builds on top of that code. From another repo it gets a read-only copy.
+4. You review the PRs together and merge them in order. Each one says at the top which to merge first.
+
+When the first PR changes or merges, the factory follows up on the next one:
+
+| The next PR is in | What happens |
+| --- | --- |
+| **The same repo** | Once the first is merged, the factory moves the next onto your default branch. If a real conflict is left, it lists the files on the PR |
+| **Another repo** | If the first gets new commits, the factory comments that the next may be out of date |
+
+The factory follows links only in issues it created itself, so nobody can start a build in another repo by typing one. A copy of the previous repo's code is kept with the run for 7 days, where anyone who can read the next repo can download it.
+
 ## Set it up
 
-Triage and build are separate workflows, and any repo can have either or both. The issue is the only link between them: triage creates it, and the `factory` label starts the build.
+Triage and build are separate workflows, and any repo can have either or both. Issues are the only link between them: triage creates them, and the `factory` label starts a build.
 
 | Your setup | Where triage goes | Where build goes |
 | --- | --- | --- |
@@ -81,7 +99,7 @@ Each repo with triage or build holds three secrets: the app's client ID, its pri
 
 In a build, the job where Claude has a shell can't write to GitHub and never receives the app's key. It can read its own repo and your packages, call Bedrock and reach the internet. The job that commits runs none of the repo's code.
 
-Triage reads every repo in its config with a read-only token. Once the decision is made, a second job gets a token that can write issues in the one chosen repo.
+Triage reads every repo in its config with a read-only token. Once the decision is made, a second job gets a token that can write issues in only the repos that get one.
 
 `init` runs on your machine, as you. It writes files, looks things up and tells you what to create. It never creates access or sees a secret.
 

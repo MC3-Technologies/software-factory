@@ -285,7 +285,7 @@ jobs:
           BASE_BRANCH: ${{ inputs.base_branch }}
           HEAD: ${{ inputs.head }}
           ROUND: ${{ inputs.round }}
-          ISSUE: kit/issue.json
+          KIT: kit
         run: node kit/factory/build/publish.mjs repo run/change.patch
       # Previews take up shared space, so one starts only for code that passes its checks.
       - name: Start the preview

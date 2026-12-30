@@ -5,23 +5,18 @@ import { execFileSync } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { changedFiles } from './github.mjs'
 
 // These decide how the work is checked, so the agent can't be the one to change them.
 const PROTECTED = ['.github/', '.claude/', 'factory/']
 
 export const git = (dir, args, options = {}) => execFileSync('git', ['-C', dir, ...args], { maxBuffer: 1 << 28, ...options })
 
-/** Stages the patch and returns the changed files. A deleted file has a null mode. */
+/** Stages the patch and returns the changed files. */
 export function applyPatch(dir, patch) {
   if (!statSync(patch).size) return []
   git(dir, ['apply', '--index', '--binary', resolve(patch)])
-  const fields = git(dir, ['diff', '--cached', '--raw', '-z', '--no-renames', '--abbrev=40'], { encoding: 'utf8' }).split('\0')
-  const files = []
-  for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [, mode, , sha, status] = fields[i].split(' ')
-    files.push({ path: fields[i + 1], sha, mode: status === 'D' ? null : mode })
-  }
-  return files
+  return changedFiles(git(dir, ['diff', '--cached', '--raw', '-z', '--no-renames', '--abbrev=40'], { encoding: 'utf8' }))
 }
 
 export function problems(files) {

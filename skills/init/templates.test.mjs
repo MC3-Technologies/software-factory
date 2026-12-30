@@ -23,7 +23,7 @@ for (const file of readdirSync(new URL('skills/init/templates/', root)).filter((
       const given = Object.keys(children(caller.slice(caller.indexOf('uses:')), passed))
       const known = children(callee, accepted)
       const required = Object.keys(known).filter((k) => known[k].includes('required: true'))
-      assert.ok(given.length && required.length)
+      if (caller.includes('with:') || passed === 'secrets') assert.ok(given.length && required.length)
       assert.deepEqual(given.filter((k) => !(k in known)), [], `unknown ${passed}`)
       assert.deepEqual(required.filter((k) => !given.includes(k)), [], `missing ${passed}`)
     }
