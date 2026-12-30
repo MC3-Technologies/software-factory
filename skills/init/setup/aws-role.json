@@ -1,0 +1,71 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "The software factory's role. GitHub Actions runs in the listed repos can call Claude on Bedrock, and nothing else.",
+  "Parameters": {
+    "Subjects": {
+      "Type": "CommaDelimitedList",
+      "Description": "The exact GitHub OIDC subjects to trust, one per repo and branch. Never use a wildcard: it could trust other people's repos."
+    }
+  },
+  "Resources": {
+    "Role": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "Lets the software factory's GitHub Actions runs call Claude on Bedrock.",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Principal": {
+                "Federated": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com" }
+              },
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": { "Ref": "Subjects" }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "bedrock",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "InvokeAnthropicModels",
+                  "Effect": "Allow",
+                  "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+                  "Resource": [
+                    { "Fn::Sub": "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.*" }
+                  ]
+                },
+                {
+                  "Sid": "ReadInferenceProfiles",
+                  "Effect": "Allow",
+                  "Action": ["bedrock:GetInferenceProfile", "bedrock:ListInferenceProfiles"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "SubscribeOnlyThroughBedrock",
+                  "Effect": "Allow",
+                  "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
+                  "Resource": "*",
+                  "Condition": { "StringEquals": { "aws:CalledViaLast": "bedrock.amazonaws.com" } }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "RoleArn": { "Value": { "Fn::GetAtt": ["Role", "Arn"] } }
+  }
+}

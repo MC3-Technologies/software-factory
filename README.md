@@ -20,12 +20,14 @@ Every run's summary shows the ticket, the decision and why.
 
 ## Set it up
 
-The workflows stay in this repo. Each of your repos gets only short files that call them, pinned to an exact commit, and its own values.
+Triage and build are separate workflows, and any repo can have either or both. The issue is the only link between them: triage creates it, and the `factory` label starts the build.
 
-| Repo type | What it does | What setup adds |
+| Your setup | Where triage goes | Where build goes |
 | --- | --- | --- |
-| **Automation**, one per organization | Receives tickets and runs triage. Must be private, because its runs show ticket text | Files that call triage and the setup test, a config that maps platforms to repos, and an AWS role as Terraform if you use it |
-| **Product** | Holds your code. Gets the issues | The labels, and the file that starts a build once builds exist. Needs [spec-driven development](https://github.com/MC3-Technologies/spec-driven-development) set up first |
+| **One repo** | In that repo | In that repo |
+| **Several repos** | Once, in a private repo that isn't a product. It sees all the code, so it can send a ticket to the right repo even when the ticket names the wrong one | In each product repo |
+
+The logic stays here. Each of your repos gets only short files that call it, pinned to an exact commit, and its own values. A repo that gets issues needs [spec-driven development](https://github.com/MC3-Technologies/spec-driven-development) set up first, and the repo that runs triage must be private, because its runs show ticket text.
 
 Install the plugin once per machine:
 
@@ -33,15 +35,41 @@ Install the plugin once per machine:
 claude plugin install software-factory --marketplace MC3-Technologies/software-factory
 ```
 
-Then open Claude Code in each repo, starting with the automation repo, and run:
+Then open Claude Code in a repo and run:
 
 ```
 /software-factory:init
 ```
 
-It writes the files, then lists what only you can do: create a GitHub App, an AWS role that can only call Claude on Bedrock, the secrets, and the connection from your ticket system. The steps are in [`skills/init/SKILL.md`](skills/init/SKILL.md) if you'd rather do it by hand.
+It asks which workflows you want there and writes the files. Then it gives you the commands to run yourself, with your repos filled in:
 
-**Whoever can start triage can get an issue created**, so keep the token your ticket system uses out of anything public.
+| Command | What it does | You need |
+| --- | --- | --- |
+| [`github-app.mjs`](skills/init/setup/github-app.mjs) | Opens GitHub with a new app filled in for you to confirm, stores its secrets, and takes you to the install page | The `gh` CLI, Node, and an organization owner |
+| [`aws-role.sh`](skills/init/setup/aws-role.sh) | Creates an AWS role from a [CloudFormation template](skills/init/setup/aws-role.json), stores its ARN, and checks that Claude answers on Bedrock | The `gh` and AWS CLIs, signed in |
+
+After that you connect your ticket system, which needs one token and one HTTP request.
+
+**Whoever can start triage can get an issue created**, so keep the token your ticket system uses out of anything public. That token can start every workflow in the repo triage lives in, so avoid a repo whose workflows deploy.
+
+## How access works
+
+Your organization brings its own access, and nothing goes through ours. You create two things once, and every repo that has triage or build uses them:
+
+| | What it's for | What limits it |
+| --- | --- | --- |
+| **GitHub App** | Reading and writing across repos. A workflow's built-in token only works in its own repo | You choose the repos it's installed on. Each run gets a token that lasts up to an hour, with only the permissions that job needs |
+| **AWS role** | Calling Claude on Bedrock | It trusts only the repos you list, only on their default branch, and can call nothing but Bedrock. No AWS keys are stored |
+
+Each repo with triage or build holds three secrets: the app's client ID, its private key and the role's ARN. The setup commands store them.
+
+Triage reads every repo in its config with a read-only token. Once the decision is made, a second job gets a token that can write issues in the one chosen repo.
+
+`init` runs on your machine, as you. It writes files, looks things up and tells you what to create. It never creates access or sees a secret.
+
+### Add a repo later
+
+Run `init` in the new repo and it gives you the steps. You reuse the same app and role: install the app on the repo, and run `aws-role.sh` with its name if it will run a workflow.
 
 ## Try it on past tickets
 
