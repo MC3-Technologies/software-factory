@@ -1,7 +1,7 @@
 # Starts a software factory build when an issue gets the `factory` label. The
 # issue's spec is all the build works from. It opens a PR and never merges.
 name: Factory build
-run-name: "Build #${{ github.event.issue.number }}"
+run-name: "Factory: ${{ github.event.label.name }} on #${{ github.event.issue.number }}"
 
 on:
   issues:
@@ -12,13 +12,24 @@ permissions: {}
 jobs:
   build:
     if: github.event.label.name == 'factory'
+    # One build at a time. The rest wait their turn.
+    concurrency:
+      group: factory-build
+      queue: max
     permissions:
       contents: read
+      packages: read
+      deployments: read
       id-token: write
     # Pin to an exact commit: this workflow can push code.
     uses: MC3-Technologies/software-factory/.github/workflows/build.yml@__SOFTWARE_FACTORY_SHA__
     with:
       issue_number: ${{ github.event.issue.number }}
+      # From sdd.md, "Preview and release". Leave all three empty if there are no previews.
+      preview_label: "__PREVIEW_LABEL__"
+      preview_url: "__PREVIEW_URL__" # {pr} stands for the PR number
+      preview_environment: "__PREVIEW_ENVIRONMENT__"
+      node_version: "__NODE_VERSION__"
     secrets:
       AWS_ROLE_ARN: ${{ secrets.FACTORY_AWS_ROLE_ARN }}
       APP_CLIENT_ID: ${{ secrets.FACTORY_APP_CLIENT_ID }}

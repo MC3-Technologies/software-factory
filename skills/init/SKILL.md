@@ -12,7 +12,7 @@ There are two separate workflows. Any repo can have either or both:
 | Workflow | Starts when | What it does | Files |
 |---|---|---|---|
 | **Triage** | Something calls it with a ticket, through `workflow_dispatch` | Creates one issue with a complete spec, or nothing | `.github/workflows/factory-triage.yml`, `factory/config.json` |
-| **Build** | An issue gets the `factory` label | Takes that issue to an open PR in the same repo | `.github/workflows/factory-build.yml` |
+| **Build** | An issue gets the `factory` label | Takes that issue to an open PR in the same repo | `.github/workflows/factory-build.yml`, `factory/setup.sh`, `factory/check.sh` |
 
 The issue is the only link between them, so they don't have to be in the same repo. Triage creates issues in whichever repos its config lists. That gives two layouts:
 
@@ -65,13 +65,15 @@ Skip this if they only want builds.
 Skip this if they only want triage.
 
 1. Do **Prepare a repo for issues** below.
-2. Check that builds exist at the version you pinned:
-   ```bash
-   gh api "repos/MC3-Technologies/software-factory/contents/.github/workflows/build.yml?ref=<sha>" --jq .name
-   ```
-   - **Found:** copy `factory-build.yml` to `.github/workflows/`.
-   - **Not found:** don't add the file, because it would fail each time an issue gets the label. Say that this repo is ready to receive issues, and to run this skill again when builds are released.
-3. If triage lives in another repo, look for `factory/config.json` there.
+2. Copy `factory-build.yml` to `.github/workflows/`. Take the preview label and address from `sdd.md` → **Preview and release**, and write the PR number in the address as `{pr}`. The environment is the one the preview's deploy job names in its workflow. Check it with `gh api "repos/<this repo>/deployments?environment=<name>&per_page=1"`: the build waits for that deployment. Without previews, leave all three empty. For Node, use the version the repo's CI uses, or leave it empty.
+3. Copy `setup.sh` and `check.sh` to `factory/`, and fill them in from `CLAUDE.md` → **Verification Commands**, the repo's CI and its test docs:
+   - **`setup.sh`** takes a fresh Ubuntu runner, which has Docker and Node, to the point where every check can run. If the repo has one command for its local stack, use it, in the form that returns when the stack is up. For private npm packages, write the token first: `npm config set //npm.pkg.github.com/:_authToken "$GITHUB_TOKEN"`. Use only made-up values, never a real secret.
+   - **`check.sh`** runs lint, typecheck, the tests and any check of generated files. It has to pass on the default branch today, because every build must pass it. If something there already fails, leave it out, say so in a comment, and tell the dev.
+   - Tests the CI doesn't run still belong here. Often this is the only place they run on a PR.
+
+   Try both in a clean clone if this machine can run them. Otherwise tell the dev they're untested.
+4. **The packages.** If the repo installs private packages from the organization, its workflow token must be allowed to read them. If the repo's CI already installs them with `GITHUB_TOKEN`, it is.
+5. If triage lives in another repo, look for `factory/config.json` there.
    - **There:** check that this repo is in it, then use **Add a repo later** below.
    - **Not there:** triage comes first. Tell the dev to run this skill in that repo, and to come back here after. Don't give the access commands from Step 5: they belong to that run, which covers every repo at once.
 
@@ -105,7 +107,7 @@ Then give the dev this list. Leave out what's done (`gh secret list -R <repo>` s
    ```bash
    <skill dir>/setup/aws-role.sh <every factory repo, as owner/repo>
    ```
-   It shows which repos the role will trust and asks before creating it. Then it stores the role's ARN as a secret in those repos, and checks that the triage model answers in that account.
+   It shows which repos the role will trust and asks before creating it. Then it stores the role's ARN as a secret in those repos, and checks that both models answer in that account.
 3. **If software-factory is private to them**, let their other repos call it:
    ```bash
    gh api -X PUT repos/<software-factory repo>/actions/permissions/access -f access_level=organization
@@ -121,7 +123,8 @@ Then give the dev this list. Leave out what's done (`gh secret list -R <repo>` s
    gh workflow run factory-triage.yml -R <this repo> -f platform="..." -f request_type="Bug/Issue" -f title="..." -f description="..." -f ticket_ref=TEST-1 -f dry_run=true
    ```
    To test on a past ticket, use its original text and add `-f as_of=<a date before the fix>`.
-8. **Ticket system**, if triage was installed. It sends this for each new ticket:
+8. **First build**, if builds were installed. Pick a small open issue with a finished spec and a `diff. 1` label, and add the `factory` label. The run's `build` job sets up the repo before it calls Claude, so a mistake in `setup.sh` shows up early and costs nothing.
+9. **Ticket system**, if triage was installed. It sends this for each new ticket:
    ```
    POST https://api.github.com/repos/<this repo>/actions/workflows/factory-triage.yml/dispatches
    Authorization: Bearer <token>
@@ -132,6 +135,8 @@ Then give the dev this list. Leave out what's done (`gh secret list -R <repo>` s
    The token is a fine-grained personal access token for this repo only, with Actions read and write. It must belong to a person, because triage refuses runs started by a bot. It expires, so someone has to own renewing it. Only staff should be able to trigger it: whoever can send a ticket can get an issue created.
 
    Send a test ticket with quotes and line breaks in the description, and compare it with the **Ticket** block in the run's summary. Take out `dry_run` to go live.
+
+Triage doesn't start builds at first: `build_level` in `factory-triage.yml` is 0, so a developer adds the `factory` label. Once most of the PRs merge with few changes, set it to 1, and later to 2. Every repo in the config needs the `factory` label before that.
 
 ### Add a repo later
 

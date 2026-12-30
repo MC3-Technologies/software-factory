@@ -34,6 +34,10 @@ on:
         description: For testing on past tickets, read the code as it was at this date (2026-01-31).
         type: string
         default: ""
+      build_level:
+        description: Highest level that starts a build by itself, through the `factory` label. 0 leaves the label to a developer.
+        type: number
+        default: 0
       model:
         description: A Bedrock inference profile ID.
         type: string
@@ -227,10 +231,12 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository_owner }}/${{ needs.decide.outputs.repo }}
+          BUILD_LEVEL: ${{ inputs.build_level }}
         run: |
           set -euo pipefail
+          labels=$(jq -r --argjson max "$BUILD_LEVEL" '.labels + (if .decision.level <= $max then ["factory"] else [] end) | join(",")' out/result.json)
           url=$(gh issue create -R "$REPO" \
             --title "$(jq -r .title out/result.json)" \
             --body-file out/issue.md \
-            --label "$(jq -r '.labels | join(",")' out/result.json)")
+            --label "$labels")
           echo "### Created $url" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,291 @@
+# Takes one labelled issue to an open pull request, and never merges it.
+# Up to three rounds of build, check, review and preview, then a developer takes over.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      issue_number:
+        type: number
+        required: true
+      preview_label:
+        description: The label that starts a PR's preview. Empty if the repo has no previews.
+        type: string
+        default: ""
+      preview_url:
+        description: "The preview's address, with {pr} where the PR number goes."
+        type: string
+        default: ""
+      preview_environment:
+        description: The GitHub environment a preview deploys to. Its deployments show when a preview is up.
+        type: string
+        default: preview
+      node_version:
+        description: Node version for the repo's scripts. Empty to use the runner's own.
+        type: string
+        default: ""
+      model:
+        description: The Bedrock inference profile that builds and checks the criteria.
+        type: string
+        default: us.anthropic.claude-sonnet-5-5
+      review_model:
+        description: The Bedrock inference profile that reviews.
+        type: string
+        default: us.anthropic.claude-opus-5-5
+      aws_region:
+        type: string
+        default: us-west-2
+      max_turns:
+        description: The most steps the builder may take in one round.
+        type: number
+        default: 250
+    secrets:
+      AWS_ROLE_ARN:
+        required: true
+      APP_CLIENT_ID:
+        required: true
+      APP_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+env:
+  SDD_REPO: MC3-Technologies/spec-driven-development
+  SDD_SHA: 76e455a0aaabfe474583b38d310d3e3bc93c3635
+
+jobs:
+  # Collects everything the later jobs need into one artifact. The jobs where an
+  # agent has a shell or the product's code runs never receive the app's key.
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ok: ${{ steps.issue.outputs.ok }}
+      base: ${{ steps.issue.outputs.base }}
+      base_branch: ${{ steps.issue.outputs.base_branch }}
+      branch: ${{ steps.issue.outputs.branch }}
+      bot: ${{ steps.app.outputs.app-slug }}
+    steps:
+      - name: Sign in as the GitHub App
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
+
+      - name: Check out this workflow's own files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          token: ${{ steps.app.outputs.token }}
+          path: kit/factory
+          persist-credentials: false
+
+      - name: Check out spec-driven development
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.SDD_REPO }}
+          ref: ${{ env.SDD_SHA }}
+          token: ${{ steps.app.outputs.token }}
+          path: kit/sdd
+          persist-credentials: false
+
+      - name: Check the issue
+        id: issue
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          NUMBER: ${{ inputs.issue_number }}
+          SENDER: ${{ github.event.sender.login }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" > kit/issue.json
+          problems=$(node kit/factory/build/issue.mjs kit/issue.json)
+
+          # GitHub lets people with less than write access add labels.
+          if [ "$SENDER" != "$BOT" ]; then
+            role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$SENDER/permission" --jq .permission)
+            [[ $role =~ ^(admin|write)$ ]] || problems+=$'\n'"- @$SENDER needs write access to this repo to start a build."
+          fi
+
+          open=$(gh pr list -R "$GITHUB_REPOSITORY" --state open --limit 500 --json headRefName,url \
+            --jq "[.[] | select(.headRefName | startswith(\"factory/$NUMBER-\"))][0].url // empty")
+          [ -z "$open" ] || problems+=$'\n'"- It already has an open PR from the factory: $open"
+
+          # Asked for now, not taken from the event, because this run may have queued for hours.
+          branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
+          base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" --jq .sha)
+          for file in sdd.md factory/setup.sh factory/check.sh; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$base" --silent 2>/dev/null \
+              || problems+=$'\n'"- The repo has no \`$file\`. Run \`/software-factory:init\` in it."
+          done
+
+          if [ -n "$problems" ]; then
+            printf 'The factory did not build this.\n\n%s\n\nFix that and add the `factory` label again. [Run](%s)\n' "$problems" "$RUN_URL" > comment.md
+            cat comment.md >> "$GITHUB_STEP_SUMMARY"
+            gh issue comment "$NUMBER" -R "$GITHUB_REPOSITORY" --body-file comment.md
+            gh issue edit "$NUMBER" -R "$GITHUB_REPOSITORY" --remove-label factory
+            exit
+          fi
+          {
+            echo "ok=true"
+            echo "base=$base"
+            echo "base_branch=$branch"
+            echo "branch=factory/$NUMBER-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Keep the files the other jobs use
+        if: steps.issue.outputs.ok == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-kit
+          path: kit/
+          overwrite: true
+
+  round-1:
+    needs: start
+    if: needs.start.outputs.ok == 'true'
+    permissions: &round-permissions
+      contents: read
+      packages: read
+      deployments: read
+      id-token: write
+    uses: ./.github/workflows/build-round.yml
+    with:
+      round: 1
+      head: ${{ needs.start.outputs.base }}
+      base: ${{ needs.start.outputs.base }}
+      base_branch: ${{ needs.start.outputs.base_branch }}
+      branch: ${{ needs.start.outputs.branch }}
+      bot: ${{ needs.start.outputs.bot }}
+      preview_label: ${{ inputs.preview_label }}
+      preview_url: ${{ inputs.preview_url }}
+      preview_environment: ${{ inputs.preview_environment }}
+      node_version: ${{ inputs.node_version }}
+      model: ${{ inputs.model }}
+      review_model: ${{ inputs.review_model }}
+      aws_region: ${{ inputs.aws_region }}
+      max_turns: ${{ inputs.max_turns }}
+    secrets: &round-secrets
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+      APP_CLIENT_ID: ${{ secrets.APP_CLIENT_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
+  round-2:
+    needs: [start, round-1]
+    if: needs.round-1.outputs.next == 'fix'
+    permissions: *round-permissions
+    uses: ./.github/workflows/build-round.yml
+    with:
+      round: 2
+      head: ${{ needs.round-1.outputs.head }}
+      pr: ${{ needs.round-1.outputs.pr }}
+      base: ${{ needs.start.outputs.base }}
+      base_branch: ${{ needs.start.outputs.base_branch }}
+      branch: ${{ needs.start.outputs.branch }}
+      bot: ${{ needs.start.outputs.bot }}
+      preview_label: ${{ inputs.preview_label }}
+      preview_url: ${{ inputs.preview_url }}
+      preview_environment: ${{ inputs.preview_environment }}
+      node_version: ${{ inputs.node_version }}
+      model: ${{ inputs.model }}
+      review_model: ${{ inputs.review_model }}
+      aws_region: ${{ inputs.aws_region }}
+      max_turns: ${{ inputs.max_turns }}
+    secrets: *round-secrets
+
+  round-3:
+    needs: [start, round-1, round-2]
+    if: needs.round-2.outputs.next == 'fix'
+    permissions: *round-permissions
+    uses: ./.github/workflows/build-round.yml
+    with:
+      round: 3
+      head: ${{ needs.round-2.outputs.head }}
+      pr: ${{ needs.round-1.outputs.pr }}
+      base: ${{ needs.start.outputs.base }}
+      base_branch: ${{ needs.start.outputs.base_branch }}
+      branch: ${{ needs.start.outputs.branch }}
+      bot: ${{ needs.start.outputs.bot }}
+      preview_label: ${{ inputs.preview_label }}
+      preview_url: ${{ inputs.preview_url }}
+      preview_environment: ${{ inputs.preview_environment }}
+      node_version: ${{ inputs.node_version }}
+      model: ${{ inputs.model }}
+      review_model: ${{ inputs.review_model }}
+      aws_region: ${{ inputs.aws_region }}
+      max_turns: ${{ inputs.max_turns }}
+    secrets: *round-secrets
+
+  # Runs however the rounds ended, so an issue is never left without an answer.
+  finish:
+    needs: [start, round-1, round-2, round-3]
+    if: always() && needs.start.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sign in as the GitHub App
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-kit
+          path: kit
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: round-*-result
+          path: results
+          merge-multiple: true
+
+      - name: Hand over to a developer
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.issue_number }}
+          BRANCH: ${{ needs.start.outputs.branch }}
+          PREVIEW_TEMPLATE: ${{ inputs.preview_label && inputs.preview_url }}
+          CRASHED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          results=(results/result-*.json)
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+
+          if [ -n "$pr" ] && [ "${#results[@]}" -gt 0 ]; then
+            PREVIEW_URL=${PREVIEW_TEMPLATE//'{pr}'/$pr} node kit/factory/build/report.mjs kit/issue.json "${results[@]}" > body.md
+            if [ "$CRASHED" = true ]; then
+              { printf '> [!CAUTION]\n> The factory broke down before it finished, so this may describe an earlier commit. [Run](%s)\n\n' "$RUN_URL"; cat body.md; } > full.md
+              mv full.md body.md
+            fi
+            gh pr edit "$pr" --body-file body.md
+          fi
+
+          if [ "$CRASHED" = true ]; then
+            printf 'The factory broke down while building this, which says nothing about the issue. See the [run](%s).%s\n' \
+              "$RUN_URL" "${pr:+ The unfinished work is in #$pr. Close it before you try again.}" > comment.md
+          elif [ -n "$pr" ]; then
+            gh pr ready "$pr"
+            printf 'Ready for review: #%s\n' "$pr" > comment.md
+          else
+            { printf 'The factory stopped, because a developer has to decide something first:\n\n'
+              jq -r .reason "${results[-1]}"
+              printf '\nUpdate the issue, then add the `factory` label again. [Run](%s)\n' "$RUN_URL"; } > comment.md
+          fi
+          gh issue comment "$NUMBER" --body-file comment.md
+          gh issue edit "$NUMBER" --remove-label factory
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,6 @@
 // The files init copies into other repos must match the workflows they call.
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
 
 const root = new URL('../../', import.meta.url)
@@ -17,8 +17,7 @@ for (const file of readdirSync(new URL('skills/init/templates/', root)).filter((
   const caller = read(`skills/init/templates/${file}`)
   const called = caller.match(/uses: MC3-Technologies\/software-factory\/(\S+)@__SOFTWARE_FACTORY_SHA__/)?.[1]
   test(`${file} calls a pinned software-factory workflow`, () => assert.ok(called))
-  // build.yml is not written yet, and init doesn't install its caller until it is.
-  test(`${file} matches ${called}`, { skip: !existsSync(new URL(called, root)) && 'not built yet' }, () => {
+  test(`${file} matches ${called}`, () => {
     const callee = read(called)
     for (const [passed, accepted] of [['with', 'inputs'], ['secrets', 'secrets']]) {
       const given = Object.keys(children(caller.slice(caller.indexOf('uses:')), passed))

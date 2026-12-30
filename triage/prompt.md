@@ -38,7 +38,7 @@ Each must be a definite yes. Unsure is a no.
 - **small**: level 1 or 2, in one issue, one repo and one PR. A change that needs two repos fails, even if each half is small. So does one that needs sub-issues.
 - **checkable**: every criterion can be proven by an automated test or on the PR's preview deploy. Check the preview's limits in `sdd.md`. Real AI output and real email delivery can't be proven there.
 
-You can't see screenshots or attachments. That only matters when the text doesn't say what is wrong or wanted without them. Changes to auth, migrations or infrastructure are allowed if they pass. List them in `touches`.
+You can't see screenshots or attachments. That only matters when the text doesn't say what is wrong or wanted without them. Changes to auth, migrations or infrastructure are allowed if they pass. List them in `touches`. Changes to anything in `.github/`, `.claude/` or `factory/` always fail **small**, because the builder isn't allowed to make them.
 
 **Skipping is a good outcome.** A person picks the ticket up as usual. A wrong yes costs a developer more than a no.
 

@@ -98,6 +98,7 @@ test('aws-role trusts exactly the given repos on their default branches', () => 
   assert.ok(f.log().includes('Subjects=repo:acme@1/ops@2:ref:refs/heads/main,repo:acme/shop:ref:refs/heads/trunk\n'))
   assert.doesNotMatch(f.log(), /create-open-id-connect-provider/)
   assert.match(f.log(), /secret set FACTORY_AWS_ROLE_ARN -R acme\/shop --body arn:aws:iam::123456789012:role\/factory/)
+  for (const model of ['opus-5-5', 'sonnet-5-5']) assert.match(f.log(), new RegExp(`converse .*${model}`))
 })
 
 test('aws-role adds the GitHub provider only when it is missing', () => {

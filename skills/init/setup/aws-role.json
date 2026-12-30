@@ -11,6 +11,7 @@
     "Role": {
       "Type": "AWS::IAM::Role",
       "Properties": {
+        "MaxSessionDuration": 7200,
         "Description": "Lets the software factory's GitHub Actions runs call Claude on Bedrock.",
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",

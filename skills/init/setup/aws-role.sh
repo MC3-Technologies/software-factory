@@ -7,7 +7,8 @@ set -euo pipefail
 [ $# -gt 0 ] || { echo "Usage: aws-role.sh <owner/repo>..." >&2; exit 1; }
 cd "$(dirname "$0")"
 region=${AWS_REGION:-us-west-2}
-model=us.anthropic.claude-opus-5-5
+# The models triage and build use unless told otherwise.
+models=(us.anthropic.claude-opus-5-5 us.anthropic.claude-sonnet-5-5)
 account=$(aws sts get-caller-identity --query Account --output text)
 
 # GitHub puts IDs in some repos' subjects and not others, so ask for each one.
@@ -47,10 +48,11 @@ for repo in "$@"; do
 done
 
 # Bedrock can list a model as active and still refuse it.
-if aws bedrock-runtime converse --region "$region" --model-id "$model" --inference-config maxTokens=5 \
-  --messages '[{"role":"user","content":[{"text":"Say ok"}]}]' >/dev/null; then
-  echo "Done. $model answers in this account."
-else
-  echo "The role is ready, but $model refused a test message. Fix the error above, or set another model in factory-triage.yml." >&2
-  exit 1
-fi
+for model in "${models[@]}"; do
+  if ! aws bedrock-runtime converse --region "$region" --model-id "$model" --inference-config maxTokens=5 \
+    --messages '[{"role":"user","content":[{"text":"Say ok"}]}]' >/dev/null; then
+    echo "The role is ready, but $model refused a test message. Fix the error above, or set another model in the factory's workflow files." >&2
+    exit 1
+  fi
+  echo "$model answers in this account."
+done

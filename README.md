@@ -5,7 +5,7 @@ GitHub workflows that turn small tickets into pull requests, using Claude and [s
 | Piece | Status | What it does |
 | --- | --- | --- |
 | **Triage** | Ready to try | Reads a ticket and your code. Creates one GitHub issue with a complete spec, or nothing if the ticket is out of scope |
-| **Build** | Not built yet | Takes the issue to an open pull request |
+| **Build** | Ready to try | Takes an issue with the `factory` label to an open pull request, checked on its preview |
 
 ## How triage works
 
@@ -17,6 +17,18 @@ GitHub workflows that turn small tickets into pull requests, using Claude and [s
 6. A separate job creates the issue, labelled `bug` or `enhancement` and `diff. 1` or `diff. 2`. Only this job can write, and only issues in that one repo.
 
 Every run's summary shows the ticket, the decision and why.
+
+## How build works
+
+1. Someone with write access adds the `factory` label to an issue with a finished spec, or triage does. A script checks that it has a level 1 or 2 label and acceptance criteria. If not, it says why on the issue.
+2. **Build.** Claude follows [spec-driven development](https://github.com/MC3-Technologies/spec-driven-development): tests first, then the code. If the spec leaves a real question open, it stops and asks on the issue.
+3. **Check.** A clean machine runs your lint, typecheck and tests again. The build is refused if it touched `.github/`, `.claude/` or `factory/`, because those decide how it's checked.
+4. **Review.** Another Claude, which can only read, reviews the change against the spec, for bugs and for security.
+5. **Publish.** The GitHub App commits the change, signed, and opens a draft PR with a preview.
+6. **Try it.** Claude goes through each acceptance criterion in a browser on the preview, with screenshots. What a preview can't show has to be proven by a test, or is left for you to check by hand.
+7. If something failed, it goes back to step 2, for three rounds at most. Then the PR leaves draft. It lists every criterion with its result, and anything still wrong is at the top.
+
+Builds in one repo run one at a time. The `factory` label comes off at the end, so adding it again starts a new build. A preview stays up until its PR closes, so if your previews share limited space, review PRs before you queue more.
 
 ## Set it up
 
@@ -46,9 +58,13 @@ It asks which workflows you want there and writes the files. Then it gives you t
 | Command | What it does | You need |
 | --- | --- | --- |
 | [`github-app.mjs`](skills/init/setup/github-app.mjs) | Opens GitHub with a new app filled in for you to confirm, stores its secrets, and takes you to the install page | The `gh` CLI, Node, and an organization owner |
-| [`aws-role.sh`](skills/init/setup/aws-role.sh) | Creates an AWS role from a [CloudFormation template](skills/init/setup/aws-role.json), stores its ARN, and checks that Claude answers on Bedrock | The `gh` and AWS CLIs, signed in |
+| [`aws-role.sh`](skills/init/setup/aws-role.sh) | Creates an AWS role from a [CloudFormation template](skills/init/setup/aws-role.json), stores its ARN, and checks that the models answer on Bedrock | The `gh` and AWS CLIs, signed in |
 
 After that you connect your ticket system, which needs one token and one HTTP request.
+
+A repo that builds also gets two short scripts of its own: `factory/setup.sh` gets a fresh runner ready, and `factory/check.sh` runs your lint, typecheck and tests. `init` writes them from what your repo already does.
+
+Start slowly. Triage creates issues without the `factory` label until you raise `build_level` in `factory-triage.yml`, so at first a developer picks what gets built.
 
 **Whoever can start triage can get an issue created**, so keep the token your ticket system uses out of anything public. That token can start every workflow in the repo triage lives in, so avoid a repo whose workflows deploy.
 
@@ -62,6 +78,8 @@ Your organization brings its own access, and nothing goes through ours. You crea
 | **AWS role** | Calling Claude on Bedrock | It trusts only the repos you list, only on their default branch, and can call nothing but Bedrock. No AWS keys are stored |
 
 Each repo with triage or build holds three secrets: the app's client ID, its private key and the role's ARN. The setup commands store them.
+
+In a build, the job where Claude has a shell can't write to GitHub and never receives the app's key. It can read its own repo and your packages, call Bedrock and reach the internet. The job that commits runs none of the repo's code.
 
 Triage reads every repo in its config with a read-only token. Once the decision is made, a second job gets a token that can write issues in the one chosen repo.
 

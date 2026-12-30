@@ -1,0 +1,401 @@
+# One round of a build. Called only by build.yml.
+name: Build round
+
+on:
+  workflow_call:
+    inputs:
+      round: { type: number, required: true }
+      head: { type: string, required: true, description: The commit this round starts from }
+      base: { type: string, required: true, description: The commit the whole build started from }
+      base_branch: { type: string, required: true }
+      branch: { type: string, required: true }
+      pr: { type: string, default: "" }
+      bot: { type: string, required: true }
+      preview_label: { type: string, required: true }
+      preview_url: { type: string, required: true }
+      preview_environment: { type: string, required: true }
+      node_version: { type: string, required: true }
+      model: { type: string, required: true }
+      review_model: { type: string, required: true }
+      aws_region: { type: string, required: true }
+      max_turns: { type: number, required: true }
+    secrets:
+      AWS_ROLE_ARN: { required: true }
+      APP_CLIENT_ID: { required: true }
+      APP_PRIVATE_KEY: { required: true }
+    outputs:
+      next:
+        description: done, fix or stop
+        value: ${{ jobs.settle.outputs.next }}
+      head:
+        value: ${{ jobs.publish.outputs.head }}
+      pr:
+        value: ${{ jobs.publish.outputs.pr }}
+
+permissions: {}
+
+jobs:
+  # The agent has a shell here, so this job gets nothing that can write to GitHub.
+  # Never add the app's secrets: a shell on the runner could read them.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    outputs:
+      outcome: ${{ steps.result.outputs.outcome }}
+    steps:
+      - &code
+        name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: repo
+          fetch-depth: 50
+          persist-credentials: false
+
+      - &kit
+        name: Get the factory's files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-kit
+          path: kit
+
+      - name: Get the last round's feedback
+        if: inputs.round > 1
+        env:
+          LAST: ${{ inputs.round }}
+        id: last
+        run: echo "round=$((LAST - 1))" >> "$GITHUB_OUTPUT"
+      - if: inputs.round > 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: round-${{ steps.last.outputs.round }}-result
+          path: last
+
+      - &node
+        name: Set up Node
+        if: inputs.node_version != ''
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Set up the repo
+        working-directory: repo
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash factory/setup.sh
+
+      - name: Read the answer format
+        id: schema
+        run: echo "json=$(jq -c . kit/factory/build/implement.schema.json)" >> "$GITHUB_OUTPUT"
+
+      - &aws
+        name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.aws_region }}
+          role-session-name: factory-build-${{ github.run_id }}
+          # The default hour is shorter than a long build.
+          role-duration-seconds: 7200
+
+      - name: Build
+        id: agent
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          use_bedrock: "true"
+          github_token: ${{ github.token }}
+          allowed_bots: ${{ inputs.bot }}
+          prompt: Read `kit/factory/build/implement.md` and follow it. This is round ${{ inputs.round }}. The files it names are in the current folder.
+          # A full test run can outlast the shell's usual 10-minute limit.
+          settings: '{"env": {"BASH_DEFAULT_TIMEOUT_MS": "1800000", "BASH_MAX_TIMEOUT_MS": "3000000"}}'
+          claude_args: |
+            --model ${{ inputs.model }}
+            --max-turns ${{ inputs.max_turns }}
+            --permission-mode dontAsk
+            --setting-sources user
+            --strict-mcp-config
+            --tools Read,Glob,Grep,Edit,Write,Bash
+            --allowedTools Read,Glob,Grep,Edit,Write,Bash
+            --json-schema '${{ steps.schema.outputs.json }}'
+
+      - name: Save the change
+        id: result
+        env:
+          ANSWER: ${{ steps.agent.outputs.structured_output }}
+          HEAD: ${{ inputs.head }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          jq -e . <<<"$ANSWER" > out/code.json
+          git -C repo add -A
+          git -C repo diff --cached --binary --no-renames "$HEAD" > out/change.patch
+          echo "outcome=$(jq -r .outcome out/code.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-${{ inputs.round }}-code
+          path: out/
+          overwrite: true
+
+  # A clean machine, so a passing result doesn't rest on the agent's word.
+  check:
+    needs: build
+    if: needs.build.outputs.outcome == 'built'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      allowed: ${{ steps.guard.outputs.allowed }}
+      passed: ${{ steps.check.outputs.passed }}
+    steps:
+      - *code
+      - *kit
+      - &change
+        name: Get the change
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: round-${{ inputs.round }}-code
+          path: run
+      - *node
+
+      - name: Apply the change and refuse what it may not touch
+        id: guard
+        run: |
+          set -euo pipefail
+          mkdir out
+          node kit/factory/build/patch.mjs repo run/change.patch > out/guard.txt
+          cat out/guard.txt
+          [ -s out/guard.txt ] || echo "allowed=true" >> "$GITHUB_OUTPUT"
+
+      # setup.sh and check.sh are the repo's own: a change to factory/ was refused above.
+      - name: Run the repo's checks
+        id: check
+        if: steps.guard.outputs.allowed == 'true'
+        working-directory: repo
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          passed=true
+          { bash factory/setup.sh && env -u GITHUB_TOKEN timeout 50m bash factory/check.sh; } 2>&1 | tee ../out/check.log || passed=false
+          echo "{\"passed\": $passed}" > ../out/check.json
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-${{ inputs.round }}-check
+          path: out/
+          overwrite: true
+
+  # Reads files and nothing else: no shell, no network tools, no edits.
+  review:
+    needs: [build, check]
+    if: needs.check.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Get the code and its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - *kit
+      - *change
+      - name: Write out the whole change
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          set -euo pipefail
+          node kit/factory/build/patch.mjs repo run/change.patch
+          git -C repo diff --cached "$BASE" -- . ':(exclude)*package-lock.json' ':(exclude)*.lock' > run/change.diff
+          echo "SCHEMA=$(jq -c . kit/factory/build/review.schema.json)" >> "$GITHUB_ENV"
+
+      - *aws
+
+      - name: Review
+        id: agent
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          use_bedrock: "true"
+          github_token: ${{ github.token }}
+          allowed_bots: ${{ inputs.bot }}
+          prompt: Read `kit/factory/build/review.md` and follow it. The files it names are in the current folder.
+          settings: '{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
+          claude_args: |
+            --model ${{ inputs.review_model }}
+            --max-turns 100
+            --permission-mode dontAsk
+            --setting-sources user
+            --strict-mcp-config
+            --tools Read,Glob,Grep
+            --allowedTools Read,Glob,Grep
+            --json-schema '${{ env.SCHEMA }}'
+
+      - name: Save the findings
+        env:
+          ANSWER: ${{ steps.agent.outputs.structured_output }}
+        run: mkdir out && jq -e . <<<"$ANSWER" > out/review.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-${{ inputs.round }}-review
+          path: out/
+          overwrite: true
+
+  # The only job that can write to the repo. It never runs the repo's code.
+  publish:
+    needs: check
+    if: needs.check.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      head: ${{ steps.publish.outputs.head }}
+      pr: ${{ steps.publish.outputs.pr || inputs.pr }}
+    steps:
+      - *code
+      - *kit
+      - *change
+      - name: Sign in as the GitHub App
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - name: Commit the change
+        id: publish
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          HEAD: ${{ inputs.head }}
+          ROUND: ${{ inputs.round }}
+          ISSUE: kit/issue.json
+        run: node kit/factory/build/publish.mjs repo run/change.patch
+      # Previews take up shared space, so one starts only for code that passes its checks.
+      - name: Start the preview
+        if: inputs.preview_label != '' && needs.check.outputs.passed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.publish.outputs.pr || inputs.pr }}
+          LABEL: ${{ inputs.preview_label }}
+        run: gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label "$LABEL"
+
+  accept:
+    needs: [check, publish]
+    if: needs.check.outputs.passed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    permissions:
+      contents: read
+      deployments: read
+      id-token: write
+    steps:
+      - name: Get the published code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.publish.outputs.head }}
+          path: repo
+          persist-credentials: false
+      - *kit
+
+      - name: Wait for the preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ needs.publish.outputs.head }}
+          PR: ${{ needs.publish.outputs.pr }}
+          LABEL: ${{ inputs.preview_label }}
+          TEMPLATE: ${{ inputs.preview_url }}
+          ENVIRONMENT: ${{ inputs.preview_environment }}
+        run: |
+          set -euo pipefail
+          mkdir -p run out/screenshots
+          url=${TEMPLATE//'{pr}'/$PR}
+          status=none
+          if [ -n "$LABEL" ] && [ -n "$url" ]; then
+            status=$(bash kit/factory/build/wait-for-preview.sh "$GITHUB_REPOSITORY" "$HEAD" "$ENVIRONMENT" "$url")
+          fi
+          jq -n --arg status "$status" --arg url "$url" '{status: $status, url: $url}' | tee run/preview.json
+          echo "SCHEMA=$(jq -c . kit/factory/build/accept.schema.json)" >> "$GITHUB_ENV"
+
+      # After the wait, so the session isn't spent on it.
+      - *aws
+
+      - name: Check the acceptance criteria
+        id: agent
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          use_bedrock: "true"
+          github_token: ${{ github.token }}
+          allowed_bots: ${{ inputs.bot }}
+          prompt: Read `kit/factory/build/accept.md` and follow it. The files it names are in the current folder.
+          settings: '{"permissions": {"blockReadsOutsideWorkingDirectories": true}}'
+          claude_args: |
+            --model ${{ inputs.model }}
+            --max-turns 200
+            --permission-mode dontAsk
+            --setting-sources user
+            --strict-mcp-config
+            --mcp-config '{"mcpServers": {"playwright": {"command": "npx", "args": ["-y", "@playwright/mcp@0.0.88", "--browser", "chrome", "--headless", "--isolated", "--output-dir", "out/screenshots"]}}}'
+            --tools Read,Glob,Grep
+            --allowedTools Read,Glob,Grep,mcp__playwright
+            --disallowedTools mcp__playwright__browser_run_code_unsafe,mcp__playwright__browser_evaluate
+            --json-schema '${{ env.SCHEMA }}'
+
+      - name: Save the results
+        env:
+          ANSWER: ${{ steps.agent.outputs.structured_output }}
+        run: |
+          jq -e --slurpfile p run/preview.json '. + {preview: $p[0].status}' <<<"$ANSWER" > out/accept.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-${{ inputs.round }}-accept
+          path: out/
+          overwrite: true
+
+  # Skipped when a job above broke, so a crash is never mistaken for a result.
+  settle:
+    needs: [build, check, review, publish, accept]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      next: ${{ steps.settle.outputs.next }}
+    steps:
+      - *kit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: round-${{ inputs.round }}-*
+          path: round
+          merge-multiple: true
+      - name: Decide what's next
+        id: settle
+        env:
+          ROUND: ${{ inputs.round }}
+        run: |
+          set -euo pipefail
+          cp kit/issue.json round/issue.json
+          next=$(node kit/factory/build/settle.mjs round)
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          { echo "### Round $ROUND: $next"; echo; cat round/feedback.md; } >> "$GITHUB_STEP_SUMMARY"
+          mkdir out && cp round/feedback.md out/ && cp round/result.json "out/result-$ROUND.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-${{ inputs.round }}-result
+          path: out/
+          overwrite: true
